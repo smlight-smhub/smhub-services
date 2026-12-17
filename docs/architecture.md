@@ -190,13 +190,14 @@ One connection per browser tab. Resources that can be subscribed: `system`,
 ### Operations
 
 A command that takes time (install, upgrade or remove an app, update the
-package lists or every app, flash a radio, install an OS update, restore a
-backup) answers at once with an operation. Its progress and result arrive as
-events and can also be read with a GET, so a page opened later, or a second
-browser, sees the same progress. Operations of one kind and target run one at
-a time, app operations one at a time, and an OS update or a restore excludes
-every other operation. Creating a backup is not an operation: the archive is
-streamed to the browser as it is made.
+package lists or every app, flash or restart a radio, install an OS update,
+restore a backup) answers at once with an operation. Its progress and result
+arrive as events and can also be read with a GET, so a page opened later, or a
+second browser, sees the same progress. Operations of one kind and target run
+one at a time, app operations one at a time, operations on one radio one at a
+time, and an OS update or a restore excludes every other operation. Creating a
+backup is not an operation: the archive is streamed to the browser as it is
+made.
 
 ## Daemon
 
@@ -312,8 +313,11 @@ the hub it is `/`. On a development PC it is a throwaway directory, and
 `opkg` first on the path.
 
 **One owner per device.** A serial port or a GPIO line is held by one program.
-When the daemon needs a port that an app holds (to flash a radio), it stops that
-app's service first and starts it again afterwards, as 1.x does. The serial
+When the daemon needs a port that an app holds (to flash or restart a radio), it
+stops that app's service first and starts it again afterwards, as 1.x does. For a
+restart, an app whose `serial_port` setting is the radio's port and whose service
+is started or crashed counts as holding it too: an app that restarts in a loop
+because the radio stopped answering holds the port only for moments. The serial
 bridge shows which app holds a port. Whether the bridge really shares a port is
 read from the kernel's TCP tables, not from OpenRC: ser2net runs on, counted as
 started, when it refuses its file (D58).

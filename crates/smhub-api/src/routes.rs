@@ -609,6 +609,63 @@ pub async fn radio_flash(State(hub): State<AppState>, Path(index): Path<u8>, Jso
     Ok(op_response(op_id_snapshot(&hub, "radio_flash")))
 }
 
+/// The service that uses a radio: the one holding its port, else an installed app whose serial
+/// port setting is this port and whose service runs or crashed. The second covers an app that
+/// restarts in a loop because the radio stopped answering, and holds the port only for moments.
+async fn radio_user(hub: &AppState, port: &str) -> Option<String> {
+    if let Some(s) = hub.sys.service_holding(port) {
+        return Some(s);
+    }
+    let apps: Vec<String> = hub.sys.installed_packages().into_keys().collect();
+    let p = port.to_owned();
+    let using = hub
+        .store
+        .run(move |db| {
+            let mut out = Vec::new();
+            for name in apps {
+                if let Some(row) = db.app(&name)? {
+                    if db.app_settings(row.id)?.get("serial_port").is_some_and(|v| *v == p) {
+                        out.push(name);
+                    }
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .unwrap_or_default();
+    let states = hub.sys.services().await;
+    using.into_iter().map(|name| smhub_sys::services::service_for_package(hub.sys.package_schema(&name).as_ref(), &name)).find(|svc| {
+        states.get(svc.as_str()).is_some_and(|s| matches!(s, smhub_sys::services::State::Started | smhub_sys::services::State::Crashed))
+    })
+}
+
+pub async fn radio_reset(State(hub): State<AppState>, Path(index): Path<u8>) -> ApiResult<Response> {
+    let slot = slot_of(&hub, index)?;
+    let op = hub.start_op("radio_reset", Some(index.to_string()))?;
+    let h2 = Arc::clone(&hub);
+    tokio::spawn(async move {
+        let holder = radio_user(&h2, &slot.port).await;
+        if let Some(svc) = &holder {
+            op.progress(None, Some("stopping"));
+            let _ = h2.sys.service_action(svc, "stop").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        op.progress(None, Some("resetting"));
+        let r = h2.sys.radio_reset(&slot).await;
+        if let Some(svc) = &holder {
+            op.progress(None, Some("starting"));
+            let _ = h2.sys.service_action(svc, "start").await;
+        }
+        match &r {
+            Ok(()) => tracing::info!("radio {index} restarted"),
+            Err(e) => tracing::warn!("radio {index} restart: {e}"),
+        }
+        op.finish(&r);
+        h2.publish_later(&["radios", "services", "apps"]);
+    });
+    Ok(op_response(op_id_snapshot(&hub, "radio_reset")))
+}
+
 // ---------------------------------------------------------------- updates
 
 pub async fn updates(State(hub): State<AppState>) -> ApiResult<Json<Value>> {

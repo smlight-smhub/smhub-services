@@ -502,6 +502,11 @@ channel, and what the tests above leave out:
 - **Other store apps:** Node-RED, Z-Wave JS UI's full cycle, OpenThread and
   PicoClaw are not run through `clickthrough.mjs`'s every-app step.
 - **Radio 3 (Z-Wave):** no firmware is offered for it.
+- **Restarting a radio** (`POST /radios/{index}/reset`): the pulse order is
+  checked with stand-ins for `gpioset` and `gpioget`, not on a hub. The lines
+  are those the flash helper pulses for the same radio; on models with two
+  radios of one vendor (Nano MR5) the helper's table names one wiring for both,
+  so which chip restarts there is not known.
 - **The serial bridge's file format (D58) on a hub:** checked with ser2net
   4.3.11 (Debian 12, which refuses 1.x's file as the hub does) and 4.6.4
   (Alpine): one port, three ports and kept entries all open their ports.

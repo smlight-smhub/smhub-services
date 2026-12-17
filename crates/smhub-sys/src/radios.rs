@@ -72,7 +72,79 @@ pub fn reset_target(family: Family, model: &str, hw_rev: Option<&str>, slot: &Ra
     }
 }
 
+/// One GPIO line: the chip and the offset on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Line {
+    pub chip: &'static str,
+    pub offset: u32,
+}
+
+/// The lines that reset a radio and select its bootloader, the same lines the flash helper
+/// pulses for this radio: universal-silabs-flasher's targets for Silicon Labs radios (reference
+/// §6.4) and smlight-cc-flasher's `smhub` wiring for TI radios.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResetWiring {
+    pub reset: Line,
+    pub boot: Line,
+    /// Let the lines go as inputs afterwards, as universal-silabs-flasher does; smlight-cc-flasher
+    /// leaves them driven high.
+    pub to_inputs: bool,
+}
+
+/// How long the reset line is held low.
+pub const RESET_HOLD: Duration = Duration::from_millis(200);
+/// How long the boot line stays high after the reset is let go, so the chip starts its
+/// application and not its bootloader.
+pub const RESET_SETTLE: Duration = Duration::from_millis(500);
+
+/// The reset wiring of a slot.
+pub fn reset_wiring(vendor: Vendor, target: &str) -> Option<ResetWiring> {
+    let line = |chip, offset| Line { chip, offset };
+    if vendor == Vendor::Ti {
+        return Some(ResetWiring { reset: line("gpiochip2", 11), boot: line("gpiochip2", 12), to_inputs: false });
+    }
+    let (reset, boot) = match target {
+        "SMHUB" => (line("gpiochip3", 7), line("gpiochip3", 6)),
+        "NANO" => (line("gpiochip2", 11), line("gpiochip2", 12)),
+        "NANOMR" => (line("gpiochip1", 0), line("gpiochip3", 11)),
+        "ADDON" => (line("gpiochip3", 1), line("gpiochip3", 0)),
+        _ => return None,
+    };
+    Some(ResetWiring { reset, boot, to_inputs: true })
+}
+
 impl Sys {
+    /// Restart a radio's chip with its reset line, keeping the bootloader line high so the
+    /// firmware starts (not the bootloader). Nothing is written to the radio. The caller stops
+    /// the app that uses the radio first.
+    pub async fn radio_reset(&self, slot: &RadioSlot) -> Result<()> {
+        let model = self.model();
+        let target = reset_target(model.family, &model.model, self.eeprom().map(|e| e.hw_rev.as_str()), slot);
+        let w = reset_wiring(slot.vendor, target).ok_or_else(|| Error::NotSupported(format!("no reset wiring for {}", slot.key)))?;
+        self.pulse_reset(w).await
+    }
+
+    /// Boot line high and reset low, hold, let the reset go, wait for the firmware to start.
+    pub async fn pulse_reset(&self, w: ResetWiring) -> Result<()> {
+        if w.boot.chip == w.reset.chip {
+            self.gpio_set(w.reset.chip, &[(w.boot.offset, true), (w.reset.offset, false)]).await?;
+        } else {
+            self.gpio_set(w.boot.chip, &[(w.boot.offset, true)]).await?;
+            self.gpio_set(w.reset.chip, &[(w.reset.offset, false)]).await?;
+        }
+        tokio::time::sleep(RESET_HOLD).await;
+        // let the chip run even when something below fails
+        let released = self.gpio_set(w.reset.chip, &[(w.reset.offset, true)]).await;
+        tokio::time::sleep(RESET_SETTLE).await;
+        released?;
+        if w.to_inputs {
+            for l in [w.reset, w.boot] {
+                self.gpio_read(l.chip, &[l.offset], false).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Firmware for a slot and mode from the server.
     pub async fn radio_firmware(&self, slot: &RadioSlot, mode: RadioMode) -> Result<Vec<Firmware>> {
         let id = device_id(slot.key).ok_or_else(|| Error::NotSupported(format!("no firmware for {}", slot.key)))?;
@@ -250,5 +322,54 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!(l[1].version, "7.4");
         assert!(l[1].dev);
+    }
+
+    #[test]
+    fn reset_wiring_follows_the_flashers() {
+        let w = |rc, ro, bc, bo, to_inputs| Some(ResetWiring { reset: Line { chip: rc, offset: ro }, boot: Line { chip: bc, offset: bo }, to_inputs });
+        assert_eq!(reset_wiring(Vendor::Silabs, "NANO"), w("gpiochip2", 11, "gpiochip2", 12, true));
+        assert_eq!(reset_wiring(Vendor::Silabs, "NANOMR"), w("gpiochip1", 0, "gpiochip3", 11, true));
+        assert_eq!(reset_wiring(Vendor::Silabs, "SMHUB"), w("gpiochip3", 7, "gpiochip3", 6, true));
+        assert_eq!(reset_wiring(Vendor::Silabs, "ADDON"), w("gpiochip3", 1, "gpiochip3", 0, true));
+        assert_eq!(reset_wiring(Vendor::Ti, "SMHUB"), w("gpiochip2", 11, "gpiochip2", 12, false));
+        assert_eq!(reset_wiring(Vendor::Silabs, "OTHER"), None);
+    }
+
+    /// Stand-ins for `gpioset` and `gpioget` record the calls: boot high with reset low, reset
+    /// high, then both lines back to inputs (for a Silicon Labs radio across two chips).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reset_pulse_order() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("smhub-radio-reset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap_or_default();
+        let log = root.join("calls");
+        for name in ["gpioset", "gpioget"] {
+            let p = bin.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\necho \"{name} $*\" >> {}\necho 1\n", log.display())).unwrap_or_default();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        }
+        let sys = Sys::new(&root, Some(&bin));
+        let w = ResetWiring { reset: Line { chip: "gpiochip1", offset: 0 }, boot: Line { chip: "gpiochip3", offset: 11 }, to_inputs: true };
+        assert!(sys.pulse_reset(w).await.is_ok());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                "gpioset -t 0 -c gpiochip3 11=1",
+                "gpioset -t 0 -c gpiochip1 0=0",
+                "gpioset -t 0 -c gpiochip1 0=1",
+                "gpioget --numeric -c gpiochip1 0",
+                "gpioget --numeric -c gpiochip3 11",
+            ]
+        );
+        std::fs::write(&log, "").unwrap_or_default();
+        let ti = ResetWiring { reset: Line { chip: "gpiochip2", offset: 11 }, boot: Line { chip: "gpiochip2", offset: 12 }, to_inputs: false };
+        assert!(sys.pulse_reset(ti).await.is_ok());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), ["gpioset -t 0 -c gpiochip2 12=1 11=0", "gpioset -t 0 -c gpiochip2 11=1"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
