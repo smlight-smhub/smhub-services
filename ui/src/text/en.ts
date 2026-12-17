@@ -208,6 +208,9 @@ const en = {
   'op.radio_flash.running': 'Updating radio firmware',
   'op.radio_flash.done': 'Radio firmware updated',
   'op.radio_flash.failed': 'Radio firmware update failed',
+  'op.radio_reset.running': 'Restarting a radio',
+  'op.radio_reset.done': 'Radio restarted',
+  'op.radio_reset.failed': 'The radio could not be restarted',
   'op.backup_restore.running': 'Restoring a backup',
   'op.backup_restore.done': 'Backup restored',
   'op.backup_restore.failed': 'The backup could not be restored',
@@ -223,10 +226,11 @@ const en = {
   'step.starting': 'Starting apps again',
   'step.writing': 'Writing',
   // The contract's steps: installing, removing, updating_lists, downloading, stopping,
-  // preparing, flashing, writing, starting, verifying, restoring.
+  // preparing, flashing, writing, starting, verifying, restoring, resetting.
   'step.flashing': 'Writing firmware',
   'step.restoring': 'Restoring',
   'step.updating_lists': 'Updating the app list',
+  'step.resetting': 'Restarting the radio',
 
   // Service states
   'state.started': 'Running',
@@ -629,6 +633,10 @@ const en = {
   'radio.flashDoneText': 'The radio is ready, and its app has started again.',
   'radio.flashDoneFree': 'The radio is ready.',
   'radio.flashFailed': 'Writing firmware failed',
+  'radio.restart': 'Restart',
+  'radio.restartTitle': 'Restart {chip}?',
+  'radio.restartText': 'The radio chip starts again, as after a power cut. Its firmware and your paired devices stay. Use this when an app cannot reach the radio.',
+  'radio.restartInUse': '{app} uses this radio. It pauses for a few seconds and starts again.',
   'radio.protocol.zigbee': 'Zigbee',
   'radio.protocol.thread': 'Thread',
   'radio.protocol.zwave': 'Z-Wave',

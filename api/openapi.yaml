@@ -800,6 +800,23 @@ paths:
         "202": { $ref: "#/components/responses/Operation" }
         default: { $ref: "#/components/responses/Error" }
 
+  /radios/{index}/reset:
+    parameters:
+      - { $ref: "#/components/parameters/RadioIndex" }
+    post:
+      tags: [settings]
+      summary: Restart the radio chip with its reset line; the app using the radio is stopped and started again
+      description: >
+        Pulses the same reset line that flashing this radio uses, with the
+        bootloader line held high so the firmware starts. Nothing is written to
+        the radio. For a radio that stopped answering on its serial port. The
+        app using the radio is the service holding its port, or an installed
+        app whose serial_port setting is the port and whose service is started
+        or crashed.
+      responses:
+        "202": { $ref: "#/components/responses/Operation" }
+        default: { $ref: "#/components/responses/Error" }
+
   /updates:
     get:
       tags: [maintenance]
@@ -2057,13 +2074,14 @@ components:
         id: { type: string }
         kind:
           type: string
-          enum: [app_install, app_remove, app_upgrade, apps_refresh, apps_upgrade, os_update, radio_flash, backup_restore, factory_restore]
+          enum: [app_install, app_remove, app_upgrade, apps_refresh, apps_upgrade, os_update, radio_flash, radio_reset, backup_restore, factory_restore]
         target:
           type: [string, "null"]
           description: >
             What the operation acts on: the package name for app_install,
-            app_remove and app_upgrade; the radio's index ("1") for radio_flash;
-            the release version for os_update; null for the others.
+            app_remove and app_upgrade; the radio's index ("1") for radio_flash
+            and radio_reset; the release version for os_update; null for the
+            others.
         state: { type: string, enum: [running, succeeded, failed] }
         progress: { type: [number, "null"], minimum: 0, maximum: 100 }
         step:
@@ -2072,10 +2090,10 @@ components:
             Current step, a translation key. app_install, app_upgrade, apps_upgrade:
             installing. app_remove: removing. apps_refresh: updating_lists.
             radio_flash: downloading, stopping, preparing, flashing, writing,
-            starting. os_update: preparing, downloading, verifying, writing,
-            installing. backup_restore and factory_restore: verifying, stopping,
+            starting. radio_reset: stopping, resetting, starting. os_update:
+            preparing, downloading, verifying, writing, installing. backup_restore and factory_restore: verifying, stopping,
             restoring, starting.
-          enum: [null, installing, removing, updating_lists, downloading, stopping, preparing, flashing, writing, starting, verifying, restoring]
+          enum: [null, installing, removing, updating_lists, downloading, stopping, preparing, flashing, writing, starting, verifying, restoring, resetting]
         started_at: { $ref: "#/components/schemas/Timestamp" }
         finished_at: { oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }] }
         error: { type: [string, "null"] }

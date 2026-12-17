@@ -387,6 +387,11 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
     read or pulsed, so the OS scripts and the RTOS bridge that use the same
     lines are not blocked. Lines that only the daemon uses are the exception:
     the service LEDs while Linux drives them (D54).
+  - Radio restart: the radio's reset line is pulsed low with `gpioset` while
+    its bootloader line is held high, on the same lines the flash helper
+    (D6) pulses for that radio; nothing runs in Python for a pulse. It brings
+    back a radio whose firmware stopped answering on its port, which a hub
+    reboot does not (the radio keeps its power).
   - Buttons: the kernel's `gpio-keys` key events (D54).
   - EEPROM: the kernel driver's file, read-only.
   - Serial ports: one program at a time. Before a radio is flashed, the service

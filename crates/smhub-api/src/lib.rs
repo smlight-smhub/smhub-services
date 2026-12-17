@@ -69,6 +69,7 @@ pub fn router(hub: AppState) -> Router {
         .route("/api/v2/radios", get(r::radios))
         .route("/api/v2/radios/{index}/firmware", get(r::radio_firmware))
         .route("/api/v2/radios/{index}/flash", post(r::radio_flash))
+        .route("/api/v2/radios/{index}/reset", post(r::radio_reset))
         .route("/api/v2/updates", get(r::updates).patch(r::updates_patch))
         .route("/api/v2/updates/check", post(r::updates_check))
         .route("/api/v2/updates/os/install", post(r::os_install))

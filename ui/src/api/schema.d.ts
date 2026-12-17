@@ -1929,6 +1929,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/radios/{index}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                index: components["parameters"]["RadioIndex"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart the radio chip with its reset line; the app using the radio is stopped and started again
+         * @description Pulses the same reset line that flashing this radio uses, with the bootloader line held high so the firmware starts. Nothing is written to the radio. For a radio that stopped answering on its serial port. The app using the radio is the service holding its port, or an installed app whose serial_port setting is the port and whose service is started or crashed.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    index: components["parameters"]["RadioIndex"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                202: components["responses"]["Operation"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/updates": {
         parameters: {
             query?: never;
@@ -4504,17 +4540,17 @@ export interface components {
         Operation: {
             id: string;
             /** @enum {string} */
-            kind: "app_install" | "app_remove" | "app_upgrade" | "apps_refresh" | "apps_upgrade" | "os_update" | "radio_flash" | "backup_restore" | "factory_restore";
-            /** @description What the operation acts on: the package name for app_install, app_remove and app_upgrade; the radio's index ("1") for radio_flash; the release version for os_update; null for the others. */
+            kind: "app_install" | "app_remove" | "app_upgrade" | "apps_refresh" | "apps_upgrade" | "os_update" | "radio_flash" | "radio_reset" | "backup_restore" | "factory_restore";
+            /** @description What the operation acts on: the package name for app_install, app_remove and app_upgrade; the radio's index ("1") for radio_flash and radio_reset; the release version for os_update; null for the others. */
             target?: string | null;
             /** @enum {string} */
             state: "running" | "succeeded" | "failed";
             progress?: number | null;
             /**
-             * @description Current step, a translation key. app_install, app_upgrade, apps_upgrade: installing. app_remove: removing. apps_refresh: updating_lists. radio_flash: downloading, stopping, preparing, flashing, writing, starting. os_update: preparing, downloading, verifying, writing, installing. backup_restore and factory_restore: verifying, stopping, restoring, starting.
+             * @description Current step, a translation key. app_install, app_upgrade, apps_upgrade: installing. app_remove: removing. apps_refresh: updating_lists. radio_flash: downloading, stopping, preparing, flashing, writing, starting. radio_reset: stopping, resetting, starting. os_update: preparing, downloading, verifying, writing, installing. backup_restore and factory_restore: verifying, stopping, restoring, starting.
              * @enum {string|null}
              */
-            step?: null | "installing" | "removing" | "updating_lists" | "downloading" | "stopping" | "preparing" | "flashing" | "writing" | "starting" | "verifying" | "restoring";
+            step?: null | "installing" | "removing" | "updating_lists" | "downloading" | "stopping" | "preparing" | "flashing" | "writing" | "starting" | "verifying" | "restoring" | "resetting";
             started_at: components["schemas"]["Timestamp"];
             finished_at?: components["schemas"]["Timestamp"] | null;
             error?: string | null;

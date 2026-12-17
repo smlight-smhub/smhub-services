@@ -197,14 +197,19 @@ impl Hub {
         });
     }
 
-    /// Start an operation. Fails with `busy` when one of the same kind and target runs, or when
-    /// an OS update or restore runs (they exclude everything else).
+    /// Start an operation. Fails with `busy` when one of the same kind and target runs, another
+    /// app operation or another operation on the same radio runs, or an OS update or restore
+    /// runs (they exclude everything else).
     pub fn start_op(self: &Arc<Self>, kind: &'static str, target: Option<String>) -> Result<OpHandle> {
         let mut ops = lock(&self.operations);
         let exclusive = |k: &str| matches!(k, "os_update" | "backup_restore" | "factory_restore");
         if let Some(r) = ops.iter().find(|o| {
             o.state == "running"
-                && (exclusive(o.kind) || exclusive(kind) || (o.kind == kind && o.target == target) || (kind.starts_with("app") && o.kind.starts_with("app")))
+                && (exclusive(o.kind)
+                    || exclusive(kind)
+                    || (o.kind == kind && o.target == target)
+                    || (kind.starts_with("app") && o.kind.starts_with("app"))
+                    || (kind.starts_with("radio_") && o.kind.starts_with("radio_") && o.target == target))
         }) {
             return Err(Error::Busy(format!("{} is still running", r.kind)));
         }
