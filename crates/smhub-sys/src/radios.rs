@@ -62,6 +62,11 @@ pub fn parse_firmware(text: &str, want_type: u8) -> Vec<Firmware> {
     out
 }
 
+/// The services people come in through. A program somebody runs over SSH, Tailscale or the hub's
+/// own terminal is a child of one of these; when it has a radio's port open, the service is not an
+/// app that uses the radio, and stopping it would shut people out or stop this daemon.
+const WAYS_IN: [&str; 4] = ["sshd", "smhub-services", "tailscale", "dropbear"];
+
 /// Reset wiring name the helper understands, per model and slot (reference §6.4).
 pub fn reset_target(family: Family, model: &str, hw_rev: Option<&str>, slot: &RadioSlot) -> &'static str {
     if slot.protocols.contains(&"zwave") {
@@ -75,7 +80,80 @@ pub fn reset_target(family: Family, model: &str, hw_rev: Option<&str>, slot: &Ra
     }
 }
 
+/// One GPIO line: the chip and the offset on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Line {
+    pub chip: &'static str,
+    pub offset: u32,
+}
+
+/// The lines that reset a radio and select its bootloader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResetWiring {
+    pub reset: Line,
+    pub boot: Line,
+    /// Let the lines go as inputs afterwards, as universal-silabs-flasher does; smlight-cc-flasher
+    /// leaves them driven high.
+    pub to_inputs: bool,
+}
+
+/// How long the reset line is held low.
+pub const RESET_HOLD: Duration = Duration::from_millis(200);
+/// How long the boot line stays high after the reset is let go, so the chip starts its
+/// application and not its bootloader.
+pub const RESET_SETTLE: Duration = Duration::from_millis(500);
+
+/// The reset wiring of a slot: the lines the flash helper pulses for it, which the openthread
+/// package's service script pulses too. Slot 1 has the same lines on every model; that matters on
+/// the Nano MR5, whose two radios are of one maker.
+pub fn reset_wiring(family: Family, model: &str, hw_rev: Option<&str>, slot: &RadioSlot) -> Option<ResetWiring> {
+    let line = |chip, offset| Line { chip, offset };
+    let target = if slot.index == 1 { "NANO" } else { reset_target(family, model, hw_rev, slot) };
+    let (reset, boot) = match target {
+        "SMHUB" => (line("gpiochip3", 7), line("gpiochip3", 6)),
+        "NANO" => (line("gpiochip2", 11), line("gpiochip2", 12)),
+        "NANOMR" => (line("gpiochip1", 0), line("gpiochip3", 11)),
+        "ADDON" => (line("gpiochip3", 1), line("gpiochip3", 0)),
+        _ => return None,
+    };
+    Some(ResetWiring { reset, boot, to_inputs: slot.vendor == Vendor::Silabs })
+}
+
 impl Sys {
+    /// Restart a radio's chip with its reset line, keeping the bootloader line high so that the
+    /// firmware starts and not the bootloader. Nothing is written to the radio. The caller stops
+    /// the app that uses the radio first.
+    pub async fn radio_reset(&self, slot: &RadioSlot) -> Result<()> {
+        let model = self.model();
+        let w = reset_wiring(model.family, &model.model, self.eeprom().map(|e| e.hw_rev.as_str()), slot)
+            .ok_or_else(|| Error::NotSupported(format!("no reset line known for {}", slot.key)))?;
+        self.pulse_reset(w).await
+    }
+
+    /// Boot line high and reset low, hold, let the reset go, wait for the firmware to start.
+    pub async fn pulse_reset(&self, w: ResetWiring) -> Result<()> {
+        if w.boot.chip == w.reset.chip {
+            self.gpio_set(w.reset.chip, &[(w.boot.offset, true), (w.reset.offset, false)]).await?;
+        } else {
+            self.gpio_set(w.boot.chip, &[(w.boot.offset, true)]).await?;
+            self.gpio_set(w.reset.chip, &[(w.reset.offset, false)]).await?;
+        }
+        tokio::time::sleep(RESET_HOLD).await;
+        // never leave the chip held in reset because of one failed command
+        let mut released = self.gpio_set(w.reset.chip, &[(w.reset.offset, true)]).await;
+        if released.is_err() {
+            released = self.gpio_set(w.reset.chip, &[(w.reset.offset, true)]).await;
+        }
+        tokio::time::sleep(RESET_SETTLE).await;
+        released?;
+        if w.to_inputs {
+            for l in [w.reset, w.boot] {
+                self.gpio_read(l.chip, &[l.offset], false).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Firmware for a slot and mode from the server.
     pub async fn radio_firmware(&self, slot: &RadioSlot, mode: RadioMode) -> Result<Vec<Firmware>> {
         let id = device_id(slot.key).ok_or_else(|| Error::NotSupported(format!("no firmware for {}", slot.key)))?;
@@ -84,8 +162,13 @@ impl Sys {
         Ok(parse_firmware(&text, mode.legacy_type()))
     }
 
-    /// The OpenRC service whose process holds a device open (old `get_service_for_tty`).
+    /// The OpenRC service whose process holds a device open (old `get_service_for_tty`). `None`
+    /// when a person's program holds it: see [`WAYS_IN`].
     pub fn service_holding(&self, dev: &str) -> Option<String> {
+        self.service_of_holder(dev).filter(|s| !WAYS_IN.contains(&s.as_str()) && !s.starts_with("agetty"))
+    }
+
+    fn service_of_holder(&self, dev: &str) -> Option<String> {
         let mut holder = None;
         for e in std::fs::read_dir(self.p("/proc")).ok()?.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -410,6 +493,90 @@ where
 mod tests {
     use super::*;
 
+    /// The holder's service is found through its parents; a person's program is no app.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_run_over_ssh_is_not_an_app() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("smhub-holder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // 300 has the port open; its parents are 200 and 100, which a service's pid file names
+        for (pid, parent) in [(100, 1), (200, 100), (300, 200)] {
+            std::fs::create_dir_all(root.join(format!("proc/{pid}/fd")))?;
+            std::fs::write(root.join(format!("proc/{pid}/stat")), format!("{pid} (a (b) c) S {parent} 0 0"))?;
+        }
+        std::os::unix::fs::symlink("/dev/ttyS1", root.join("proc/300/fd/5"))?;
+        std::fs::create_dir_all(root.join("run"))?;
+        std::fs::write(root.join("run/holder.pid"), "100\n")?;
+        let sys = Sys::new(&root, None);
+        for (service, app) in [("zigbee2mqtt", true), ("ser2net", true), ("sshd", false), ("smhub-services", false), ("tailscale", false), ("agetty.ttyS0", false)] {
+            let d = root.join("run/openrc/daemons").join(service);
+            std::fs::create_dir_all(&d)?;
+            std::fs::write(d.join("001"), "exec=/x\npidfile=/run/holder.pid\n")?;
+            assert_eq!(sys.service_holding("/dev/ttyS1").as_deref(), app.then_some(service));
+            assert_eq!(sys.service_holding("/dev/ttyS2"), None);
+            std::fs::remove_dir_all(&d)?;
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn reset_wiring_per_model_and_slot() {
+        let w = |model: &str, rev: Option<&str>, index: u8| {
+            let m = smhub_model::hardware::lookup(Some(model));
+            let slot = m.radios.iter().find(|r| r.index == index)?;
+            let w = reset_wiring(m.family, model, rev, slot)?;
+            Some((w.reset.chip, w.reset.offset, w.boot.chip, w.boot.offset, w.to_inputs))
+        };
+        // the full-size hub: TI, Silicon Labs, the Z-Wave add-on
+        assert_eq!(w("essential", None, 1), Some(("gpiochip2", 11, "gpiochip2", 12, false)));
+        assert_eq!(w("essential", None, 2), Some(("gpiochip3", 7, "gpiochip3", 6, true)));
+        assert_eq!(w("premium", None, 3), Some(("gpiochip3", 1, "gpiochip3", 0, true)));
+        assert_eq!(w("nanomg24", None, 1), Some(("gpiochip2", 11, "gpiochip2", 12, true)));
+        assert_eq!(w("nanomr3", None, 1), Some(("gpiochip2", 11, "gpiochip2", 12, false)));
+        assert_eq!(w("nanomr3", None, 2), Some(("gpiochip1", 0, "gpiochip3", 11, true)));
+        assert_eq!(w("nanomr4", Some("0.97"), 2), Some(("gpiochip2", 11, "gpiochip2", 12, true)));
+        // two radios of one maker: each has its own line
+        assert_eq!(w("nanomr5", None, 1), Some(("gpiochip2", 11, "gpiochip2", 12, true)));
+        assert_eq!(w("nanomr5", None, 2), Some(("gpiochip1", 0, "gpiochip3", 11, true)));
+        assert_eq!(w("nanomg24", None, 2), None);
+    }
+
+    /// Stand-ins for `gpioset` and `gpioget` record the calls: boot high with reset low, reset
+    /// high, then both lines back to inputs (for a Silicon Labs radio across two chips).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reset_pulse_order() {
+        let root = std::env::temp_dir().join(format!("smhub-radio-reset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap_or_default();
+        let log = root.join("calls");
+        for name in ["gpioset", "gpioget"] {
+            let p = bin.join(name);
+            crate::testing::script(&p, &format!("#!/bin/sh\necho \"{name} $*\" >> {}\necho 1\n", log.display())).unwrap_or_default();
+        }
+        let sys = Sys::new(&root, Some(&bin));
+        let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+        let w = ResetWiring { reset: Line { chip: "gpiochip1", offset: 0 }, boot: Line { chip: "gpiochip3", offset: 11 }, to_inputs: true };
+        assert!(sys.pulse_reset(w).await.is_ok());
+        assert_eq!(
+            calls().lines().collect::<Vec<_>>(),
+            [
+                "gpioset -t 0 -c gpiochip3 11=1",
+                "gpioset -t 0 -c gpiochip1 0=0",
+                "gpioset -t 0 -c gpiochip1 0=1",
+                "gpioget --numeric -c gpiochip1 0",
+                "gpioget --numeric -c gpiochip3 11",
+            ]
+        );
+        std::fs::write(&log, "").unwrap_or_default();
+        let ti = ResetWiring { reset: Line { chip: "gpiochip2", offset: 11 }, boot: Line { chip: "gpiochip2", offset: 12 }, to_inputs: false };
+        assert!(sys.pulse_reset(ti).await.is_ok());
+        assert_eq!(calls().lines().collect::<Vec<_>>(), ["gpioset -t 0 -c gpiochip2 12=1 11=0", "gpioset -t 0 -c gpiochip2 11=1"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn firmware_list() {
         let t = r#"[{"ver":"20250101","type":0,"link":"https://x/a.bin","notes":"n"},{"ver":"2","type":1},{"rev":"7.4","type":"0","prod":false}]"#;
@@ -431,14 +598,12 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_helper(name: &str, script: &str) -> (PathBuf, Sys) {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-flash-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap_or_default();
         let p = bin.join("python3");
-        std::fs::write(&p, format!("#!/bin/sh\necho $$ > {}/pid\n{script}", root.display())).unwrap_or_default();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        crate::testing::script(&p, &format!("#!/bin/sh\necho $$ > {}/pid\n{script}", root.display())).unwrap_or_default();
         let sys = Sys::new(&root, Some(&bin));
         (root, sys)
     }
@@ -535,7 +700,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stopped_services_start_again() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-flash-restart-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
@@ -548,8 +712,7 @@ mod tests {
         // otbr runs: OpenRC marks it started
         std::fs::write(root.join("run/openrc/started/otbr"), "").unwrap_or_default();
         let rc = bin.join("rc-service");
-        std::fs::write(&rc, format!("#!/bin/sh\necho \"$@\" >> {}/called\n", root.display())).unwrap_or_default();
-        std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        crate::testing::script(&rc, &format!("#!/bin/sh\necho \"$@\" >> {}/called\n", root.display())).unwrap_or_default();
         let sys = Sys::new(&root, Some(&bin));
         sys.radio_restart_services(vec!["zigbee2mqtt".into(), "otbr".into(), "missing".into()]).await;
         let called = std::fs::read_to_string(root.join("called")).unwrap_or_default();

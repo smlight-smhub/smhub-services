@@ -163,9 +163,9 @@ connections only there.
 | `network`, `wifi`, `vpn`, `lte` | interfaces and Ethernet, Wi-Fi connections and scans, the hotspot (D61), the WireGuard tunnel, the modem |
 | `radios` | the radios of this model, their firmware and flashing |
 | `updates` | OS releases, the release channel, installing an OS update |
-| `metrics` | CPU, memory, storage, load, uptime; with "Live app and network details" on (D62), traffic per interface, and memory and CPU per service |
+| `metrics` | CPU, the processor's temperature where the OS has its sensor, memory, storage, load, uptime; with "Live app and network details" on (D62), traffic per interface, and memory and CPU per service |
 | `operations` | work that takes time, and its progress |
-| `hardware`, `ir`, `ups` | the buzzer, the light ring, the LEDs and the buttons; infrared; the UPS board ([peripherals.md](peripherals.md)) |
+| `hardware`, `audio`, `ir`, `ups` | the buzzer, the light ring, the LEDs and the buttons; the speaker and the microphone; infrared; the UPS board ([peripherals.md](peripherals.md)) |
 | `settings/…` | hub name and time zone, the time zone list, the MQTT broker and its users, USB, SSH and its keys, the serial bridge, ESPHome, backups, hardware |
 | `backups`, `uploads`, `files`, `logs` | backups and the factory backup, upload pieces, the file manager, log history |
 
@@ -191,11 +191,12 @@ One connection per browser tab. Resources that can be subscribed: `system`,
 ### Operations
 
 A command that takes time (install, upgrade or remove an app, update the
-package lists or every app, flash a radio, install an OS update, restore a
+package lists or every app, flash or restart a radio, install an OS update, restore a
 backup) answers at once with an operation. Its progress and result arrive as
 events and can also be read with a GET, so a page opened later, or a second
 browser, sees the same progress. Operations of one kind and target run one at
-a time, app operations one at a time, and an OS update or a restore excludes
+a time, app operations one at a time, operations on one radio one at a time, and
+an OS update or a restore excludes
 every other operation. An operation whose task ends without a result (it
 panicked or was cancelled) fails with the error `interrupted`, so it never
 stays running. While an OS update, a radio flash or a restore runs, a restart
@@ -311,7 +312,7 @@ A panic inside a handler ends that request only (D44).
 | Packages: list, install, remove, upgrade | opkg's own lists and status file for reading; `opkg` for actions (D50) |
 | App descriptions | each package's `schema.json` under `/var/lib/opkg/info/` |
 | App and OS config files | readers and writers for JSON, YAML, flat `key value` and one-value files, driven by the registry in the database |
-| Network | `nmcli` in terse mode; changes followed with `nmcli monitor` while a network page is open; WireGuard as a NetworkManager keyfile (D24); the hotspot as NetworkManager's own access-point connection, and whether the hub can run one from `nmcli`, wpa_supplicant's D-Bus capabilities (`dbus-send`) and `dnsmasq` on the path (D61) |
+| Network | `nmcli` in terse mode; changes followed with `nmcli monitor` while a network page is open (its greeting is no change); WireGuard as a NetworkManager keyfile (D24); the hotspot as NetworkManager's own access-point connection, and whether the hub can run one from `nmcli`, wpa_supplicant's D-Bus capabilities (`dbus-send`) and `dnsmasq` on the path (D61) |
 | OS update | `rauc install`, its progress lines parsed (D24); the release list from the update server through `curl`, cached for an hour and checked daily |
 | Hostname, time zone, USB mode | their files under `/etc`, and the `hostname` command for a new name; the time zone list from the OS's index of current zone names (`zone.tab`), each zone once, and a zone given by an old name saved under its current one; the UTC offset for night mode and quiet hours from `date +%z`, read at most every ten minutes and again at once after the time zone is changed |
 | MQTT broker | `mosquitto.conf` through the line-preserving editor, changing only the first listener and the first bridge; put back when the broker does not start with it; users in its password file, in Mosquitto's `$7$` format (D53) |
@@ -335,8 +336,12 @@ the hub it is `/`. On a development PC it is a throwaway directory, and
 `opkg` first on the path.
 
 **One owner per device.** A serial port or a GPIO line is held by one program.
-When the daemon needs a port that an app holds (to flash a radio), it stops that
-app's service first and starts it again afterwards, as 1.x does. When the
+When the daemon needs a port that an app holds (to flash or restart a radio), it
+stops that app's service first and starts it again afterwards, as 1.x does. For a
+restart, an installed app whose `serial_port` setting is the radio's port and
+whose service is started or crashed counts as holding it too: an app that
+restarts in a loop because the radio stopped answering holds the port only for
+moments. When the
 flash succeeds and the radio now runs another kind of firmware than its saved
 mode (Zigbee, Thread or Z-Wave; coordinator and router are both Zigbee), the
 app cannot use the radio: the service stays stopped, its note is removed so the
@@ -345,7 +350,7 @@ unknown saved mode counts as the same kind, as in 1.x. The flash
 helper has always ended before the service starts again: on a time limit
 (Limits) the daemon stops it (SIGTERM, then SIGKILL) first. The daemon notes the
 stopped service in `/mnt/user/.smhubd/radio-<slot>.stopped` while the flash
-runs. When the daemon itself stops, a running flash has up to 24 s to finish
+or the restart runs. When the daemon itself stops, a running flash has up to 24 s to finish
 (1.x waits 30 s; OpenRC sends SIGKILL 30 s after SIGTERM), then its helper is
 stopped and the service stays stopped. At the next start the daemon starts every
 service a note names unless it already runs, removes the notes and any leftover
@@ -358,8 +363,8 @@ not from OpenRC: ser2net runs on, counted as started, when it refuses its file
 
 One table in `smhub-model` describes each model string from the EEPROM: product
 name and family, the radios (port, chip, firmware key, vendor, protocols), and
-which peripherals and slots the board has (light ring, buzzer, infrared,
-microSD, the 4G slot, add-on detection). The radio page, the app defaults (for
+which peripherals and slots the board has (light ring, buzzer, infrared, the
+3.5 mm socket, microSD, the 4G slot, add-on detection). The radio page, the app defaults (for
 example the Zigbee adapter type) and the `system` resource all come from it
 (D27).
 
@@ -402,6 +407,8 @@ in `crates/smhub-api/src/state.rs` (`limits`).
 | API tokens | 32; last use written at most once a minute |
 | ESPHome API connection | 1; 32 commands and 64 events waiting; 256 entities; reconnects after 1–60 s; the hub pings after 30 s of quiet; silence of 90 s ends it |
 | Buzzer | 16 sounds waiting; the same sound not within 1 s; 60 s of sound a minute; an event sound waits at most 10 s; a melody at most 512 characters, 256 notes, 30 s |
+| Speaker | the buzzer's limits, with a queue of its own; sound made 50 ms at a time; a player that has not ended 5 s after its sound is stopped |
+| Microphone | on for 60 s, or for a recording of 5 s (480 KB, in memory for 5 minutes, one at a time); five levels a second, only while it is on |
 | Light ring | one renderer, 25 frames a second only while something moves |
 | Infrared | 256 saved codes, an import included; 32 sends waiting, 5 a second; learning 30 s, one at a time; a raw code at most 1,024 timings and 2 s; one `ir-keytable` line kept up to 256 bytes |
 | Buttons | one reader of the key events; 16 events read at a time and 16 waiting; a double press within 400 ms; a long press from 1 s, BTN2's at most 3 s |
@@ -566,9 +573,14 @@ before it. The package version follows the convention of Debian and opkg, where
   checks that the top changelog entry matches `Version` in `control`. It does
   not publish a package whose version contains `~dev`.
 - A version in a dependency ends in `~` when test versions must satisfy it:
-  `smhub-ui` requires `smhub-services (>= 2.0.0~)`, which `2.0.0~beta.1-1`
-  meets and 1.x does not. Without the `~`, opkg looks for `2.0.0-1` or later
-  and refuses the test version.
+  `smhub-ui` requires `smhub-services (>= 2.2.0~)`, which `2.2.0~beta.1-1`
+  meets and 2.1.0 does not. Without the `~`, opkg looks for `2.2.0-1` or later
+  and refuses the test version. It must be the version the UI is made for: opkg
+  otherwise updates the UI alone on a hub whose OS is too old for the daemon
+  (D64).
+- The OS version a package needs stands in two fields, `Depends: smhub-os-base`
+  for opkg and `Required-OS-Version` for the store's text (D64). To opkg a test
+  version of the OS such as `1.0.3.dev3` comes after `1.0.3`.
 
 A release:
 

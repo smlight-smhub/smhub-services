@@ -2,7 +2,7 @@
 // whole `hardware` resource, which replaces the live copy at once; the event
 // connection then keeps it current.
 import { api } from '../api/client';
-import type { Hardware, LightPatch, PlayResult } from '../api/types';
+import type { Audio, Hardware, LightPatch, PlayResult } from '../api/types';
 import { t, tx } from '../text/i18n';
 import { errorText } from './save';
 import { setLive } from './store';
@@ -26,9 +26,9 @@ export function playResultText(r: PlayResult): string | undefined {
   return tx(`hw.dropped.${r.reason ?? 'full'}`, t('hw.dropped.full'));
 }
 
-export async function play(body: { sound?: string; rtttl?: string }): Promise<boolean> {
+async function ask(fn: () => Promise<PlayResult>): Promise<boolean> {
   try {
-    const r = await api.post('/hardware/buzzer/play', { body });
+    const r = await fn();
     const text = playResultText(r);
     if (text) toast({ text, tone: r.result === 'dropped' ? 'warn' : 'info' });
     return r.result !== 'dropped';
@@ -37,6 +37,9 @@ export async function play(body: { sound?: string; rtttl?: string }): Promise<bo
     return false;
   }
 }
+
+/** Play a sound on the buzzer. */
+export const play = (body: { sound?: string; rtttl?: string }) => ask(() => api.post('/hardware/buzzer/play', { body }));
 
 /** Send a saved infrared code. */
 export async function sendCode(code: { id: string; name: string }) {
@@ -52,3 +55,23 @@ export const stopSound = () => run(() => api.post('/hardware/buzzer/stop', { bod
 export const setLight = (body: LightPatch) => run(() => api.patch('/hardware/light', { body }));
 export const setLeds = (body: { power?: boolean; blue?: boolean }) => run(() => api.patch('/hardware/leds', { body }));
 export const findHub = (on: boolean) => run(() => api.post('/hardware/find', { body: { on } }));
+
+// The speaker and the microphone on the 3.5 mm socket: each answers the whole `audio` resource.
+async function runAudio(fn: () => Promise<Audio>): Promise<Audio | undefined> {
+  try {
+    const r = await fn();
+    setLive('audio', r);
+    return r;
+  } catch (e) {
+    toast({ text: errorText(e), tone: 'danger' });
+    return undefined;
+  }
+}
+
+/** Play a sound on the speaker. */
+export const playOnSpeaker = (body: { sound?: string; rtttl?: string }) => ask(() => api.post('/audio/play', { body }));
+export const playRecording = () => ask(() => api.post('/audio/recording/play'));
+export const stopSpeaker = () => runAudio(() => api.post('/audio/stop', { body: { clear: true } }));
+export const setMic = (on: boolean) => runAudio(() => api.post('/audio/mic', { body: { on } }));
+export const recordMic = () => runAudio(() => api.post('/audio/record'));
+export const forgetRecording = () => runAudio(() => api.del('/audio/recording'));

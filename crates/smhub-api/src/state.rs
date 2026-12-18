@@ -53,8 +53,8 @@ pub enum BusEvent {
 }
 
 /// Resources a client can subscribe to on the event connection.
-pub const RESOURCES: [&str; 13] =
-    ["system", "metrics", "network", "wifi", "services", "apps", "updates", "lte", "radios", "operations", "vpn", "hardware", "ir"];
+pub const RESOURCES: [&str; 14] =
+    ["system", "metrics", "network", "wifi", "services", "apps", "updates", "lte", "radios", "operations", "vpn", "hardware", "audio", "ir"];
 
 /// An API token as the sign-in layer keeps it (its hash is the map key).
 #[derive(Debug, Clone)]
@@ -233,8 +233,9 @@ impl Hub {
         });
     }
 
-    /// Start an operation. Fails with `busy` when one of the same kind and target runs, or when
-    /// an OS update or restore runs (they exclude everything else).
+    /// Start an operation. Fails with `busy` when one of the same kind and target, another app
+    /// operation or another operation on the same radio runs, or when an OS update or restore
+    /// runs (they exclude everything else).
     pub fn start_op(self: &Arc<Self>, kind: &'static str, target: Option<String>) -> Result<OpHandle> {
         if *self.shutdown.borrow() != Shutdown::Running {
             return Err(Error::Busy("the hub's service is stopping".into()));
@@ -243,7 +244,11 @@ impl Hub {
         let exclusive = |k: &str| matches!(k, "os_update" | "backup_restore" | "factory_restore");
         if let Some(r) = ops.iter().find(|o| {
             o.state == "running"
-                && (exclusive(o.kind) || exclusive(kind) || (o.kind == kind && o.target == target) || (kind.starts_with("app") && o.kind.starts_with("app")))
+                && (exclusive(o.kind)
+                    || exclusive(kind)
+                    || (o.kind == kind && o.target == target)
+                    || (kind.starts_with("app") && o.kind.starts_with("app"))
+                    || (kind.starts_with("radio_") && o.kind.starts_with("radio_") && o.target == target))
         }) {
             return Err(Error::Busy(format!("{} is still running", r.kind)));
         }
@@ -516,6 +521,20 @@ mod tests {
             drop(op);
             assert_eq!(hub.operation(&id).map(|o| o.state), Some("succeeded"));
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn one_operation_at_a_time_on_a_radio() {
+        let made = hub("radio");
+        assert!(made.is_some(), "the test store did not open");
+        let Some((root, hub)) = made else { return };
+        let flash = hub.start_op("radio_flash", Some("1".into()));
+        assert!(flash.is_ok());
+        assert!(hub.start_op("radio_reset", Some("1".into())).is_err(), "the same radio is being flashed");
+        let reset = hub.start_op("radio_reset", Some("2".into()));
+        assert!(reset.is_ok(), "another radio is free");
+        assert!(hub.start_op("radio_flash", Some("2".into())).is_err(), "that radio is being restarted");
         let _ = std::fs::remove_dir_all(&root);
     }
 

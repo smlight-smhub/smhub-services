@@ -11,6 +11,8 @@ import { live } from './store';
 const HISTORY = 60;
 export const cpuHistory = signal<number[]>([]);
 export const memoryHistory = signal<number[]>([]);
+/** The processor's temperature in °C, whatever unit the page shows. */
+export const temperatureHistory = signal<number[]>([]);
 /** The last download and upload rates (bytes per second) per interface name. */
 export const trafficHistory = signal<Record<string, { rx: number[]; tx: number[] }>>({});
 
@@ -20,6 +22,7 @@ effect(() => {
   if (!m || m === last) return;
   last = m;
   cpuHistory.value = [...cpuHistory.peek(), m.cpu_percent].slice(-HISTORY);
+  if (m.soc_temperature != null) temperatureHistory.value = [...temperatureHistory.peek(), m.soc_temperature].slice(-HISTORY);
   const prev = trafficHistory.peek();
   const next: Record<string, { rx: number[]; tx: number[] }> = {};
   for (const x of m.traffic ?? []) {

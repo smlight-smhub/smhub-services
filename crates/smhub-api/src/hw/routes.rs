@@ -1,4 +1,5 @@
-//! HTTP handlers of the hub's hardware (API contract: `/hardware`, `/settings/hardware`, `/ir`).
+//! HTTP handlers of the hub's hardware (API contract: `/hardware`, `/audio`,
+//! `/settings/hardware`, `/ir`).
 
 use axum::Json;
 use axum::extract::{Extension, Path, State};
@@ -8,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use smhub_model::Error;
 
-use super::{buzzer, find, ir, leds, light, patch_settings, settings_json, state_json, ups};
+use super::{audio, buzzer, find, ir, leds, light, patch_settings, settings_json, state_json, ups};
 use crate::auth::Caller;
 use crate::error::ApiResult;
 use crate::state::{AppState, lock};
@@ -25,18 +26,23 @@ pub struct Play {
     rtttl: Option<String>,
 }
 
-pub async fn buzzer_play(State(hub): State<AppState>, Extension(c): Extension<Caller>, Json(b): Json<Play>) -> ApiResult<Json<Value>> {
-    let (label, text) = match (b.sound, b.rtttl) {
+/// The sound a request names: its label and its RTTTL text.
+fn sound_of(hub: &AppState, sound: Option<String>, rtttl: Option<String>) -> smhub_model::Result<(String, String)> {
+    match (sound, rtttl) {
         (Some(s), None) => {
             let t = buzzer::melody_text(&lock(&hub.hw.st), &s).ok_or_else(|| Error::invalid("sound", "no such sound"))?;
-            (s, t)
+            Ok((s, t))
         }
         (None, Some(r)) => {
             let name = smhub_model::rtttl::parse(&r).map_err(|e| Error::invalid("rtttl", e))?.name;
-            (if name.is_empty() { "melody".to_owned() } else { name }, r)
+            Ok((if name.is_empty() { "melody".to_owned() } else { name }, r))
         }
-        _ => return Err(Error::bad("give sound or rtttl").into()),
-    };
+        _ => Err(Error::bad("give sound or rtttl")),
+    }
+}
+
+pub async fn buzzer_play(State(hub): State<AppState>, Extension(c): Extension<Caller>, Json(b): Json<Play>) -> ApiResult<Json<Value>> {
+    let (label, text) = sound_of(&hub, b.sound, b.rtttl)?;
     let out = buzzer::request(&hub, &label, &text, buzzer::Prio::Person, &c.label()).await?;
     Ok(Json(serde_json::to_value(out).map_err(Error::from)?))
 }
@@ -55,6 +61,55 @@ pub async fn buzzer_stop(State(hub): State<AppState>, body: Option<Json<Stop>>) 
     let clear = body.is_none_or(|Json(b)| b.clear);
     buzzer::stop(&hub, clear).await;
     Json(state_json(&hub))
+}
+
+pub async fn audio_get(State(hub): State<AppState>) -> Json<Value> {
+    Json(audio::state_json(&hub))
+}
+
+pub async fn audio_play(State(hub): State<AppState>, Extension(c): Extension<Caller>, Json(b): Json<Play>) -> ApiResult<Json<Value>> {
+    audio::require(&hub)?;
+    let (label, text) = sound_of(&hub, b.sound, b.rtttl)?;
+    let out = audio::melody(&hub, &label, &text, buzzer::Prio::Person, &c.label()).await?;
+    Ok(Json(serde_json::to_value(out).map_err(Error::from)?))
+}
+
+pub async fn audio_stop(State(hub): State<AppState>, body: Option<Json<Stop>>) -> ApiResult<Json<Value>> {
+    audio::require(&hub)?;
+    audio::stop(&hub, body.is_none_or(|Json(b)| b.clear));
+    Ok(Json(audio::state_json(&hub)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mic {
+    on: bool,
+}
+
+pub async fn audio_mic(State(hub): State<AppState>, Extension(c): Extension<Caller>, Json(b): Json<Mic>) -> ApiResult<Json<Value>> {
+    audio::require(&hub)?;
+    if b.on {
+        audio::listen(&hub, false, &c.label())?;
+    } else {
+        audio::mic_off(&hub);
+    }
+    Ok(Json(audio::state_json(&hub)))
+}
+
+pub async fn audio_record(State(hub): State<AppState>, Extension(c): Extension<Caller>) -> ApiResult<Json<Value>> {
+    audio::listen(&hub, true, &c.label())?;
+    Ok(Json(audio::state_json(&hub)))
+}
+
+pub async fn audio_recording_play(State(hub): State<AppState>, Extension(c): Extension<Caller>) -> ApiResult<Json<Value>> {
+    let out = audio::play_recording(&hub, &c.label()).await?;
+    Ok(Json(serde_json::to_value(out).map_err(Error::from)?))
+}
+
+pub async fn audio_recording_delete(State(hub): State<AppState>) -> ApiResult<Json<Value>> {
+    audio::require(&hub)?;
+    audio::forget_recording(&hub, None);
+    Ok(Json(audio::state_json(&hub)))
 }
 
 pub async fn light_patch(State(hub): State<AppState>, Extension(c): Extension<Caller>, Json(p): Json<light::LookPatch>) -> ApiResult<Json<Value>> {

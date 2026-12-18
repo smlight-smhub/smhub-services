@@ -1,9 +1,9 @@
-// System: what this hub is, and restarting or powering it off (with confirmation).
-import { LocateFixed, Power, RotateCw, Server, Square } from 'lucide-preact';
+// System: what this hub is, and restarting it (with confirmation).
+import { LocateFixed, RotateCw, Server, Square } from 'lucide-preact';
 import { t } from '../../text/i18n';
 import { dateTime, duration } from '../../text/format';
 import { findHub } from '../../state/hardware';
-import { powerOffHub, restartHub } from '../../state/power';
+import { restartHub } from '../../state/power';
 import { useLive } from '../../state/store';
 import { advanced } from '../../state/prefs';
 import { hubTime, system, uptimeAt, useNow } from '../../state/system';
@@ -65,13 +65,10 @@ export default function System() {
               </div>
             </Section>
           )}
-          <Section id="power" title={t('system.power')} icon={Server} description={t('system.powerDesc')}>
+          <Section id="power" title={t('apps.restart')} icon={Server} description={t('system.powerDesc')}>
             <div class={s.powerRow}>
               <Button icon={RotateCw} onClick={() => void restartHub()}>
                 {t('power.restart')}
-              </Button>
-              <Button variant="danger" icon={Power} onClick={() => void powerOffHub()}>
-                {t('power.off')}
               </Button>
             </div>
           </Section>

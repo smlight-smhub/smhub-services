@@ -179,8 +179,10 @@ export default function Esphome() {
                 onValue={(v) => void patch({ bluetooth_proxy_mode: v }, t('common.saved'), { bluetooth_proxy_mode: data.bluetooth_proxy_mode })}
                 options={[
                   { value: 'off', label: t('esphome.btOff'), hint: t('esphome.btOffHint') },
-                  { value: 'proxy', label: t('esphome.btProxy'), hint: t('esphome.btProxyHint') },
-                  { value: 'hci', label: t('esphome.btHci'), hint: t('esphome.btHciHint') },
+                  // the values' names are historical: `hci` is the broker's own Bluetooth stack, the
+                  // proxy Home Assistant can use; `proxy` (1.x's `bluez`) gives the chip to Linux
+                  { value: 'hci', label: t('esphome.btProxy'), hint: t('esphome.btProxyHint') },
+                  { value: 'proxy', label: t('esphome.btApps'), hint: t('esphome.btAppsHint') },
                 ]}
               />
             </Section>

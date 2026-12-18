@@ -6,6 +6,14 @@
 
 use serde::Serialize;
 
+/// The 3.5 mm socket plays on the right output only, and the left one gets silence: on today's
+/// boards only the right side is heard with a normal plug (docs/peripherals.md, "Speaker and
+/// microphone").
+///
+/// This is the one place that decides it: `pcm::Stream::fill` follows it, and so does the page's
+/// hint, through `right_only` of the `audio` resource.
+pub const SOCKET_RIGHT_ONLY: bool = true;
+
 /// Product family, which selects the device tree and the board's peripherals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -143,6 +151,8 @@ pub struct ModelInfo {
     pub ambient_light: bool,
     pub buzzer: bool,
     pub ir: bool,
+    /// The 3.5 mm socket: a line output and a microphone input.
+    pub audio: bool,
     /// The board has a microSD slot: SMHUB and Nano do, Nano MR does not, although
     /// every device tree enables `sdhci0`.
     pub sd_slot: bool,
@@ -224,6 +234,7 @@ pub fn lookup(model: Option<&str>) -> ModelInfo {
         ambient_light: full,
         buzzer: full,
         ir: full,
+        audio: full,
         sd_slot: family != Family::Nanomr,
     }
 }
@@ -246,6 +257,9 @@ mod tests {
         assert_eq!(u.model, "essential");
         assert_eq!(lookup(Some("nanomr5")).zigbee_adapter(), "ember");
         assert_eq!(lookup(Some("nanomr3")).zigbee_adapter(), "zstack");
+        // the 3.5 mm socket is on the full-size hubs only
+        assert!(e.audio && lookup(Some("premium")).audio);
+        assert!(!n.audio && !lookup(Some("nanomr1")).audio);
         assert!(e.sd_slot && n.sd_slot && !lookup(Some("nanomr1")).sd_slot);
     }
 

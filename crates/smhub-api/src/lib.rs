@@ -10,6 +10,9 @@ pub mod prefs;
 pub mod resources;
 pub mod routes;
 pub mod state;
+#[cfg(all(test, unix))]
+#[path = "../../smhub-sys/src/testing.rs"]
+mod testing;
 pub mod transfer;
 pub mod watchers;
 pub mod ws;
@@ -70,6 +73,7 @@ pub fn router(hub: AppState) -> Router {
         .route("/api/v2/radios", get(r::radios))
         .route("/api/v2/radios/{index}/firmware", get(r::radio_firmware))
         .route("/api/v2/radios/{index}/flash", post(r::radio_flash))
+        .route("/api/v2/radios/{index}/reset", post(r::radio_reset))
         .route("/api/v2/updates", get(r::updates).patch(r::updates_patch))
         .route("/api/v2/updates/check", post(r::updates_check))
         .route("/api/v2/updates/os/install", post(r::os_install))
@@ -104,6 +108,13 @@ pub fn router(hub: AppState) -> Router {
         .route("/api/v2/hardware/light", axum::routing::patch(hw::routes::light_patch))
         .route("/api/v2/hardware/leds", axum::routing::patch(hw::routes::leds_patch))
         .route("/api/v2/hardware/find", post(hw::routes::find_post))
+        .route("/api/v2/audio", get(hw::routes::audio_get))
+        .route("/api/v2/audio/play", post(hw::routes::audio_play))
+        .route("/api/v2/audio/stop", post(hw::routes::audio_stop))
+        .route("/api/v2/audio/mic", post(hw::routes::audio_mic))
+        .route("/api/v2/audio/record", post(hw::routes::audio_record))
+        .route("/api/v2/audio/recording", axum::routing::delete(hw::routes::audio_recording_delete))
+        .route("/api/v2/audio/recording/play", post(hw::routes::audio_recording_play))
         .route("/api/v2/settings/hardware", get(hw::routes::settings_get).patch(hw::routes::settings_patch))
         .route("/api/v2/ir", get(hw::routes::ir_get))
         .route("/api/v2/ir/learn", post(hw::routes::ir_learn).delete(hw::routes::ir_learn_cancel))

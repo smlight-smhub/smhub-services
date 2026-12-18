@@ -301,14 +301,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn watched_changes_arrive() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-gpiomon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap_or_default();
         let p = bin.join("gpiomon");
-        std::fs::write(&p, "#!/bin/sh\necho '16 1'\necho 'noise'\necho '13 2'\n").unwrap_or_default();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        crate::testing::script(&p, "#!/bin/sh\necho '16 1'\necho 'noise'\necho '13 2'\n").unwrap_or_default();
         let sys = Sys::new(&root, Some(&bin));
         let got = sys.gpio_watch("gpiochip2", &[13, 16]);
         assert!(got.is_ok(), "the watch did not start");

@@ -225,15 +225,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn offset_from_date() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-tz-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap_or_default();
         let date = bin.join("date");
         let set = |body: &str| {
-            std::fs::write(&date, format!("#!/bin/sh\n{body}\n")).unwrap_or_default();
-            std::fs::set_permissions(&date, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+            crate::testing::script(&date, &format!("#!/bin/sh\n{body}\n")).unwrap_or_default();
         };
         let sys = Sys::new(&root, Some(&bin));
         set(r#"[ "$1" = "+%z" ] && echo +0530"#);

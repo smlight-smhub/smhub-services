@@ -37,7 +37,7 @@ info:
       `{"type":"pong"}`; `{"type":"reload"}` when the client fell behind.
     Resources available on the event connection: `system`, `metrics`, `network`,
     `wifi`, `services`, `apps`, `updates`, `lte`, `radios`, `operations`, `vpn`,
-    `hardware`, `ir`. Their `data` has the same shape as the matching `GET`.
+    `hardware`, `audio`, `ir`. Their `data` has the same shape as the matching `GET`.
 
     Other programs (Home Assistant, scripts) sign in with an API token (`POST
     /tokens`), sent as `Authorization: Bearer <token>`. A token acts as the account
@@ -858,6 +858,25 @@ paths:
         "202": { $ref: "#/components/responses/Operation" }
         default: { $ref: "#/components/responses/Error" }
 
+  /radios/{index}/reset:
+    parameters:
+      - { $ref: "#/components/parameters/RadioIndex" }
+    post:
+      tags: [settings]
+      summary: Restart the radio chip with its reset line; the app using the radio is stopped and started again
+      description: >
+        For a radio that stopped answering on its serial port, which a restart
+        of the hub does not bring back, because the radio keeps its power. The
+        reset line is the one that flashing this radio pulses; the bootloader
+        line is held high, so the firmware starts. Nothing is written to the
+        radio. The app using the radio is the service holding its port, or an
+        installed app whose serial_port setting is the port and whose service
+        is started or crashed. The operation fails when the radio could not be
+        reset or the app could not be started again.
+      responses:
+        "202": { $ref: "#/components/responses/Operation" }
+        default: { $ref: "#/components/responses/Error" }
+
   /updates:
     get:
       tags: [maintenance]
@@ -1642,10 +1661,133 @@ paths:
               schema: { $ref: "#/components/schemas/Hardware" }
         default: { $ref: "#/components/responses/Error" }
 
+  /audio:
+    get:
+      tags: [hardware]
+      summary: The speaker and the microphone on the 3.5 mm socket now (also the `audio` resource)
+      description: >
+        Full-size SMHUB only (`features.audio`). On other models every command below
+        answers 503, as it does where the hub's system has no driver for the socket
+        (`available` false).
+      responses:
+        "200":
+          description: Audio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Audio" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /audio/play:
+    post:
+      tags: [hardware]
+      summary: Play a sound on the speaker (a preset, one of the user's melodies, or RTTTL)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                sound: { type: string, description: A preset id or the name of a saved melody }
+                rtttl: { type: string, maxLength: 512 }
+      responses:
+        "200":
+          description: What happened to the request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlayResult" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /audio/stop:
+    post:
+      tags: [hardware]
+      summary: Stop the sound that plays on the speaker (and, by default, those waiting)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                clear: { type: boolean, default: true }
+      responses:
+        "200":
+          description: Audio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Audio" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /audio/mic:
+    post:
+      tags: [hardware]
+      summary: Turn the microphone on to show its level, or off
+      description: >
+        It goes off by itself after 60 s; asking again makes it last 60 s from then.
+        The level arrives in `mic` of the `audio` resource. The sound itself never
+        leaves the hub: no call gives it out.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [on]
+              additionalProperties: false
+              properties:
+                on: { type: boolean }
+      responses:
+        "200":
+          description: Audio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Audio" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /audio/record:
+    post:
+      tags: [hardware]
+      summary: Record the microphone for `record_ms`; 409 while a recording is being made
+      description: >
+        For trying the microphone out. `recording` says when it is there. It is kept in
+        memory for 5 minutes, replaces the one before, and can only be played on the
+        hub's speaker.
+      responses:
+        "200":
+          description: Audio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Audio" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /audio/recording:
+    delete:
+      tags: [hardware]
+      summary: Forget the recording
+      responses:
+        "200":
+          description: Audio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Audio" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /audio/recording/play:
+    post:
+      tags: [hardware]
+      summary: Play the recording on the speaker; 404 when there is none
+      responses:
+        "200":
+          description: What happened to the request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlayResult" }
+        default: { $ref: "#/components/responses/Error" }
+
   /settings/hardware:
     get:
       tags: [hardware]
-      summary: Event sounds, quiet hours, night mode, signals, button actions, infrared listening
+      summary: Event sounds, quiet hours, night mode, signals, button actions, infrared listening, the speaker's volume and the microphone's gain
       responses:
         "200":
           description: Settings
@@ -2014,7 +2156,7 @@ components:
         features:
           type: object
           description: What this hub has. Pages for missing features are hidden.
-          required: [wifi, hotspot, bluetooth, lte, zwave, poe, ups, module_slots, ambient_light, buzzer, ir, esphome, sdcard, sd_slot, usb_role]
+          required: [wifi, hotspot, bluetooth, lte, zwave, poe, ups, module_slots, ambient_light, buzzer, ir, audio, esphome, sdcard, sd_slot, usb_role]
           properties:
             wifi: { type: boolean }
             hotspot:
@@ -2032,6 +2174,7 @@ components:
             ambient_light: { type: boolean }
             buzzer: { type: boolean }
             ir: { type: boolean }
+            audio: { type: boolean, description: "The board has the 3.5 mm socket and the hub's system the sound card for it; OS 1.0.2 and older have none" }
             esphome: { type: boolean, description: The second core runs ESPHome }
             sdcard: { type: boolean, description: An SD card is mounted }
             sd_slot: { type: boolean, description: The board has an SD card slot, so the UI can say when no card is inserted }
@@ -2148,9 +2291,10 @@ components:
 
     Metrics:
       type: object
-      required: [cpu_percent, load, memory, swap, uptime_s, storage, live_details, traffic, programs]
+      required: [cpu_percent, soc_temperature, load, memory, swap, uptime_s, storage, live_details, traffic, programs]
       properties:
         cpu_percent: { type: number }
+        soc_temperature: { type: [number, "null"], description: "Temperature of the processor chip, not of the room or the case; null where the OS has no sensor for it (OS 1.0.2 and older)" }
         load: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
         memory: { $ref: "#/components/schemas/Usage" }
         swap: { $ref: "#/components/schemas/Usage" }
@@ -2244,13 +2388,14 @@ components:
         id: { type: string }
         kind:
           type: string
-          enum: [app_install, app_remove, app_upgrade, apps_refresh, apps_upgrade, os_update, radio_flash, backup_restore, factory_restore]
+          enum: [app_install, app_remove, app_upgrade, apps_refresh, apps_upgrade, os_update, radio_flash, radio_reset, backup_restore, factory_restore]
         target:
           type: [string, "null"]
           description: >
             What the operation acts on: the package name for app_install,
-            app_remove and app_upgrade; the radio's index ("1") for radio_flash;
-            the release version for os_update; null for the others.
+            app_remove and app_upgrade; the radio's index ("1") for radio_flash
+            and radio_reset; the release version for os_update; null for the
+            others.
         state: { type: string, enum: [running, succeeded, failed] }
         progress: { type: [number, "null"], minimum: 0, maximum: 100 }
         step:
@@ -2261,10 +2406,11 @@ components:
             radio_flash: downloading, stopping, preparing, flashing, writing,
             starting; a succeeded radio_flash ends with left_stopped when the
             app that used the radio stays stopped (POST /radios/{index}/flash).
+            radio_reset: stopping, resetting, starting.
             os_update: preparing, downloading, verifying, writing,
             installing. backup_restore and factory_restore: verifying, stopping,
             restoring, starting.
-          enum: [null, installing, removing, updating_lists, downloading, stopping, preparing, flashing, writing, starting, left_stopped, verifying, restoring]
+          enum: [null, installing, removing, updating_lists, downloading, stopping, preparing, flashing, writing, starting, left_stopped, verifying, restoring, resetting]
         started_at: { $ref: "#/components/schemas/Timestamp" }
         finished_at: { oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }] }
         error: { type: [string, "null"] }
@@ -2308,7 +2454,7 @@ components:
         homepage: { type: [string, "null"], description: "The feed's Homepage, only when it is an http: or https: address" }
         size: { type: [integer, "null"] }
         required_os: { type: [string, "null"] }
-        compatible: { type: boolean, description: "The running OS meets required_os; true when the OS does not say its version" }
+        compatible: { type: boolean, description: "The running OS meets required_os, compared as opkg does; true when the OS does not say its version. Installing or upgrading one that is not answers 409" }
         system: { type: boolean, description: Part of the hub itself; cannot be removed from the UI }
 
     AppWeb:
@@ -2818,7 +2964,7 @@ components:
         ambient_light: { type: boolean }
         buzzer: { type: boolean }
         user_i2c: { type: boolean }
-        bluetooth_proxy_mode: { type: string, enum: [off, hci, proxy] }
+        bluetooth_proxy_mode: { type: string, enum: [off, hci, proxy], description: "Who uses the Bluetooth chip. hci: the proxy for Home Assistant, with the broker's own Bluetooth stack (the default). proxy: Linux (1.x's bluez), for apps on the hub; not meant for Home Assistant. off: nobody" }
         encryption_key: { type: string, description: ESPHome API encryption key (base64, 32 bytes); Home Assistant needs it }
         state: { $ref: "#/components/schemas/ServiceState" }
         restart_needed: { type: boolean }
@@ -2829,7 +2975,7 @@ components:
         ambient_light: { type: boolean }
         buzzer: { type: boolean }
         user_i2c: { type: boolean }
-        bluetooth_proxy_mode: { type: string, enum: [off, hci, proxy] }
+        bluetooth_proxy_mode: { type: string, enum: [off, hci, proxy], description: "Who uses the Bluetooth chip. hci: the proxy for Home Assistant, with the broker's own Bluetooth stack (the default). proxy: Linux (1.x's bluez), for apps on the hub; not meant for Home Assistant. off: nobody" }
         encryption_key: { type: string, pattern: "^[A-Za-z0-9+/]{43}=$" }
 
     BackupSettings:
@@ -3032,7 +3178,7 @@ components:
             required: [at, kind, detail, by, result]
             properties:
               at: { $ref: "#/components/schemas/Timestamp" }
-              kind: { type: string, enum: [sound, light, leds, ir_send, ir_received, button, find, signal] }
+              kind: { type: string, enum: [sound, speaker, mic, light, leds, ir_send, ir_received, button, find, signal] }
               detail: { type: string }
               by: { type: string }
               result: { type: string }
@@ -3054,8 +3200,54 @@ components:
       properties:
         result: { type: string, enum: [playing, queued, dropped] }
         position: { type: [integer, "null"] }
-        reason: { type: [string, "null"], enum: [quiet, repeat, limit, full, null] }
+        reason: { type: [string, "null"], enum: [quiet, muted, repeat, limit, full, null], description: "`muted`: the speaker's own mute" }
         ms: { type: integer }
+
+    Audio:
+      type: object
+      required: [available, right_only, playing, queue, mic, record_ms, recording, error]
+      properties:
+        available: { type: boolean, description: The hub has the socket and its system a driver for it }
+        right_only:
+          type: boolean
+          description: >
+            Every sound plays on the right output only and the left one gets silence;
+            true on today's boards
+        playing: { oneOf: [{ $ref: "#/components/schemas/SoundJob" }, { type: "null" }] }
+        queue: { type: array, items: { $ref: "#/components/schemas/SoundJob" } }
+        mic:
+          type: object
+          required: [on, until, level_db, recorded_ms]
+          properties:
+            on: { type: boolean }
+            until: { type: [string, "null"], description: When it goes off by itself }
+            level_db:
+              type: [number, "null"]
+              minimum: -90
+              maximum: 0
+              description: The highest peak of the last tenth of a second; 0 is the most the input takes
+            recorded_ms: { type: [integer, "null"], description: How much of the recording is made; null when none is being made }
+        record_ms: { type: integer, description: Length of a recording }
+        recording:
+          oneOf:
+            - type: object
+              required: [at, ms]
+              properties:
+                at: { $ref: "#/components/schemas/Timestamp" }
+                ms: { type: integer }
+            - type: "null"
+        error: { type: [string, "null"], description: Why the last sound did not play or the microphone did not open }
+
+    EventSounds:
+      type: object
+      required: [update_done, failed, crashed, backup_done, started, power]
+      properties:
+        update_done: { type: boolean }
+        failed: { type: boolean }
+        crashed: { type: boolean }
+        backup_done: { type: boolean }
+        started: { type: boolean }
+        power: { type: boolean }
 
     LightPatch:
       type: object
@@ -3085,7 +3277,7 @@ components:
 
     ButtonAction:
       type: object
-      required: [action, preset, code, url]
+      required: [action, preset, code, url, output]
       properties:
         action:
           type: string
@@ -3096,6 +3288,7 @@ components:
         preset: { type: [string, "null"] }
         code: { type: [string, "null"] }
         url: { type: [string, "null"] }
+        output: { type: string, enum: [buzzer, speaker, both], default: buzzer, description: Where `play_sound` plays; the speaker on the full-size SMHUB only }
 
     ButtonSettings:
       type: object
@@ -3108,24 +3301,15 @@ components:
 
     HardwareSettings:
       type: object
-      required: [sounds, light, leds, button, button2, ir]
+      required: [sounds, light, leds, button, button2, ir, audio]
       properties:
         sounds:
           type: object
           required: [mute, quiet, events, melodies]
           properties:
-            mute: { type: boolean }
+            mute: { type: boolean, description: "No event sounds, on the buzzer and on the speaker" }
             quiet: { $ref: "#/components/schemas/Window" }
-            events:
-              type: object
-              required: [update_done, failed, crashed, backup_done, started, power]
-              properties:
-                update_done: { type: boolean }
-                failed: { type: boolean }
-                crashed: { type: boolean }
-                backup_done: { type: boolean }
-                started: { type: boolean }
-                power: { type: boolean }
+            events: { $ref: "#/components/schemas/EventSounds" }
             melodies:
               type: array
               maxItems: 32
@@ -3159,6 +3343,17 @@ components:
           required: [listen]
           properties:
             listen: { type: boolean }
+        audio:
+          type: object
+          description: The 3.5 mm socket. Changing it on a model without one answers 503
+          required: [volume, mute, mic_gain, events]
+          properties:
+            volume: { type: integer, minimum: 1, maximum: 100 }
+            mute: { type: boolean, description: Nothing plays on the speaker }
+            mic_gain: { type: integer, minimum: 0, maximum: 48, multipleOf: 2, description: "The microphone's gain in dB" }
+            events:
+              $ref: "#/components/schemas/EventSounds"
+              description: The hub events that sound on the speaker; `sounds.events` are the buzzer's
 
     IrCode:
       type: object

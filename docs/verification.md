@@ -1,7 +1,7 @@
 # Verification
 
-How `smhub-services` and `smhub-ui` 2 (version 2.1.1, package version
-2.1.1-1) are checked, and what holds today: the checks,
+How `smhub-services` and `smhub-ui` 2 (version 2.2.0, package version
+2.2.0-1) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -163,7 +163,7 @@ in a path.
 | USB | host and back to device |
 | SSH | root sign-in off and on; add and remove a key whose fingerprint contains `/` |
 | Serial bridge | share `/dev/ttyS2` on a TCP port the hub does not share yet, check that the port accepts connections, start, stop, remove; a bridge that was stopped is left stopped |
-| System | power off asks first (cancelled); restart the hub: it answers again after 93 s and the open page reconnects by itself |
+| System | restart asks first; restart the hub: it answers again after 93 s and the open page reconnects by itself |
 | Terminal | a command typed on the page runs as `smlight` |
 | Files | new folder, an upload of 1.2 MB in pieces, rename, download (same size), delete the folder |
 | Logs | open a log, filter, download |
@@ -176,7 +176,7 @@ against the hub: live data, translated effect names, no console errors.
 
 These controls are left out on purpose, because they would cut the hub off or
 cannot be undone on it: Tailscale "Log out" and a confirmed "Stop Tailscale";
-saving an Ethernet change; installing an OS version; a confirmed power off;
+saving an Ethernet change; installing an OS version;
 restoring, deleting or downloading a factory backup (the development hub has
 none).
 
@@ -333,6 +333,64 @@ page still describes 2.0.3-1 where it names a version.
 | ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
 
 
+### 2.2.0: the complete check before the release
+
+The released packages, on the development hub with OS 1.0.2, which has neither the
+sound card nor the temperature sensor.
+
+| Check | Result |
+|---|---|
+| Rust tests, lints | 240 passed; no warnings |
+| Types, 30 languages, colour tones, types against the contract | pass |
+| `opkg install` of 2.2.0-1 over 2.1.1-1, no `--force` | exit 0; the API answers after some seconds |
+| `api_write_test.py`, all 16 steps | 124 checks, 0 failed |
+| `hardware_test.py` | 34 checks, 0 failed; the speaker and the microphone are refused with a reason, and the Audio page is not listed |
+| Browser tests against the hub's own UI | 158 passed, 14 skipped, none failed, 9.2 minutes |
+| `clickthrough.mjs`, 18 steps with real clicks | 73 checks, 0 failed; the hub answers 91 s after "Restart" on the page |
+| Back to 2.1.1-1 | exit 0; settings, services and files as before |
+
+The click-through leaves out the steps that start Zigbee2MQTT, install every app
+or flash a radio: on this hub the radio belongs to another program. Not checked
+with these packages: the Audio page and the temperature on a hub that has them
+(checked with earlier builds on a test build of the OS), going back to 1.x (no
+format that 1.x reads has changed since 2.1.1), Nano and Nano MR.
+
+### 2.2.0: opening a network page
+
+On the development hub, OS 1.0.2, calm, with a client that subscribes to
+`network`, `wifi` and `vpn` as the Wi-Fi page does.
+
+| | 2.1.1 | 2.2.0 |
+|---|---|---|
+| `nmcli` commands at the opening, the monitor included | 13 | 7 |
+| New processes and threads | 61 to 65 | 35 |
+| Processor, the first 6 s | 46 to 51 % | 27 % |
+| States sent to the page | 6, each resource twice | 3 |
+| Processor while the page stays open | 1.5 to 3.0 %, no new process | 1.1 to 1.4 %, no new process |
+
+The second reading was set off by the greeting of `nmcli monitor`,
+"NetworkManager is running", 0.2 s after its start. Only a greeting in the first
+line is passed over: when NetworkManager itself restarts, the same words come
+after others, and the states are read again (seen with NetworkManager 1.52 in a
+container, not on the hub, whose network must stay up).
+
+### 2.2.0: restarting a radio
+
+Checked on the development hub, OS 1.0.2, with a listener on the port of radio 1
+(CC2652P with ZNP firmware), which reports its own start.
+
+| Check | Result |
+|---|---|
+| `POST /radios/1/reset`, five times, no app on the port | each time the chip sent its start message (`SYS_RESET_IND`) and answered a ping after it, as before it |
+| The same with the serial bridge holding the port | the bridge was stopped and started again; a ping through it was answered before and after |
+| A program started over SSH holding the port | before the fix the hub took the SSH server for the app, stopped it and started it again; now the SSH server is left alone |
+| An app that crashes in a loop, on a stand-in hub | stopped, the reset line pulsed, started; when the start fails, the operation fails and says so; a stopped app stays stopped |
+| Browser tests of the Radios and ESPHome pages against the hub | pass in both sizes |
+
+Not checked: a radio that has really stopped answering (GitHub issue 14); Silicon
+Labs radios, Nano and Nano MR, whose lines are the ones the openthread package
+pulses; both radios of a Nano MR5.
+
 ### 2.1.1: the hotspot
 
 2.1.0 with four changes to the Wi-Fi hotspot. Checked on the development hub
@@ -349,9 +407,19 @@ hotspot was on and one phone had joined it.
 | Browser tests against the hub's own UI | 154 passed, 4 skipped; one test failed in both sizes, because it looks for the list of networks, which the page hides while the hotspot is on; with the hotspot off it passes |
 | The hub after it | configuration files, services, settings and 23 API reads as before |
 
-Not checked: 2.1.1 on a hub with OS 1.0.2, on which the changed code is not
-reached beyond reading the saved networks; a hub with a failing NetworkManager,
-which is covered by tests in the code only.
+The published packages on the same hub with the released OS 1.0.2, which has no
+hotspot:
+
+| Check | Result |
+|---|---|
+| The install commands of updates.smlight.tech and GitHub, each from 2.1.0-1 | 2.1.1-1 after 16 and 17 s; run again, the first says there is nothing to do |
+| The Wi-Fi page opened | about 4 s of work: 13 `nmcli` commands, half of the processor |
+| The Wi-Fi page open for 2 minutes after that | 1.8 to 2.6 % of the processor, no new process; 1.7 and 1.8 % with no page open; the same right after an installation |
+| `api_write_test.py`, all 16 steps | 121 checks, 0 failed |
+| Browser tests against the hub's own UI | 152 passed, 8 skipped, none failed, 8.8 minutes |
+
+Not checked: a hub with a failing NetworkManager, which is covered by tests in
+the code only.
 
 ### 2.1.0: install as an app, live traffic, memory and CPU by app, the boot record
 
@@ -462,7 +530,7 @@ differ. Installed on the development hub, on the released OS 1.0.2.
 | `opkg install --force-reinstall` | exit 0; the daemon is the new one; no new boot row |
 | `api_write_test.py`, 15 of its 16 steps | 110 checks, 0 failed |
 | The hub after it | configuration files the same byte for byte; services, tables, settings and 23 API reads as before |
-| The channel itself | by unit tests only, at the `nmcli` command; OS 1.0.2 cannot run a hotspot |
+| The channel itself, with the released packages on a test build of OS 1.0.3 that can run a hotspot | as computed from the name, the same in the profile and in `iw dev wlan0 info`: 6 for the hub's default name, 11 for "SMHUB", 1 for "Hub 4", 6 for "Hub 1" |
 
 ### 2.1.0: the owner of an app's settings file, and live app and network details
 
@@ -535,6 +603,18 @@ theme column that 1.x reads on "dark" when the hub's theme was automatic; and
 it took the feed channel from the wrong place in the answer, so a hub on the
 development channel would have been left on the stable one. It now switches
 to the other channel and back.
+
+### 2.2.0: the processor's temperature
+
+Checked on the development hub with a build of 2.2.0-1, on a test build of OS
+1.0.3 that has the sensor (a thermal zone of the type `soc-thermal`).
+
+| Check | Result |
+|---|---|
+| `soc_temperature` against the kernel's value, read just before and after | the same to a tenth of a degree, five times out of five, 58.1 to 59.1 °C |
+| Home | the figure with its chart while "Live app and network details" is on, one line under Processor while it is off; the browser tests for both pass on the hub, phone and desktop |
+| What it costs | nothing that can be measured: 9 ticks of 10 ms in 20 readings and 5.7 ms for an answer, against 8 and 9 ticks and 5.5 ms without it; one read of the sensor takes about 0.4 ms |
+| An OS without the sensor | null in the API and no line on the page, in a browser against a local daemon; not run on a hub |
 
 ### 2.1.0: the 1.x issues that also apply to 2.x
 
@@ -629,7 +709,7 @@ popovers (never drawn); Settings → Apps (no data, no save).
 | Hardware | 1.x | 2.0 |
 |---|---|---|
 | Infrared receiver and transmitter | no page | Peripherals → Infrared remote: learn, send, rename, export, listen for remotes; `/ir` for Home Assistant and scripts (with a token) |
-| 3.5 mm audio | no page | nothing: the OS has no driver for it |
+| 3.5 mm audio | no page | Peripherals → Audio: sounds and hub events on the speaker (the right side only), volume, mute, microphone; listed where the OS has the sound card, which OS 1.0.2 has not. Sounds heard on one hub with a test build of the OS |
 | Buzzer | a switch on the ESPHome page (it gives PWM3 to the second core) | the same switch; Peripherals → Buzzer: event sounds, quiet hours, mute, own melodies |
 | Light ring | a switch on the ESPHome page (SPI0) | the same switch; Peripherals → Lights: colour, brightness, effects, hub events, night mode |
 | User I2C, ADC1, ADC2 | the I2C switch on the ESPHome page; ADC overlays kept from settings, no switch | the same |
@@ -711,7 +791,8 @@ These come from the OS image and affect hubs with 1.x and 2.0 alike.
   Tailscale back within seconds. The modem's network should rank below
   Ethernet and Wi-Fi unless the user chooses LTE. The LTE page's power on and
   reset leave the modem powered.
-- **The OS has no audio driver**, so the 3.5 mm output cannot be used.
+- **OS 1.0.2 and older have no audio driver**, so the 3.5 mm socket cannot be
+  used there.
 - **nginx sends the UI files without cache headers**, so a browser can keep an
   outdated `index.html` for days after an update. 2.0 finds its way to the new
   UI by itself (D51).
@@ -766,8 +847,8 @@ channel, and what the tests above leave out:
   by a person.
 - **A visible response within 100 ms** of a tap or click is not measured on
   its own.
-- **Saving an Ethernet change, logging Tailscale out, confirming power off**
-  and **installing an OS version** from the UI: left out on purpose (see
+- **Saving an Ethernet change, logging Tailscale out** and **installing an
+  OS version** from the UI: left out on purpose (see
   [Pages and actions](#pages-and-actions)).
 
 ## Translations

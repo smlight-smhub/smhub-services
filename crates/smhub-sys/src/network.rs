@@ -1299,7 +1299,6 @@ mod tests {
     /// while `up-fails` exists.
     #[cfg(unix)]
     fn fake_nm(name: &str) -> (Sys, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-hotspot-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
@@ -1323,8 +1322,7 @@ exit 0
         );
         let scripts = [("nmcli", nmcli), ("dbus-send", format!("#!/bin/sh\ncat '{d}/caps'\n")), ("dnsmasq", "#!/bin/sh\n".to_owned())];
         for (n, text) in scripts {
-            std::fs::write(bin.join(n), text).unwrap_or_default();
-            std::fs::set_permissions(bin.join(n), std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+            crate::testing::script(&bin.join(n), &text).unwrap_or_default();
         }
         (Sys::new(&root, Some(&bin)), root)
     }

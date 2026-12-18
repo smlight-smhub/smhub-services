@@ -33,6 +33,7 @@ const ROUTES: Route[] = [
   { path: '/settings/esphome', when: (s) => s.features.esphome },
   { path: '/peripherals' },
   { path: '/peripherals/buzzer', when: (s) => s.features.buzzer },
+  { path: '/peripherals/audio', when: (s) => s.features.audio },
   { path: '/peripherals/lights' },
   { path: '/peripherals/infrared', when: (s) => s.features.ir },
   { path: '/peripherals/buttons' },
@@ -154,7 +155,9 @@ test.describe('shell', () => {
 
   test('a dialog keeps what is typed in the instant it opens', async ({ page, request }) => {
     test.skip(!system.features.wifi, 'this hub has no Wi-Fi');
-    test.skip(!(await getJson<{ enabled: boolean }>(request, '/wifi')).enabled, 'Wi-Fi is switched off');
+    const wifi = await getJson<{ enabled: boolean; hotspot: { active: boolean } }>(request, '/wifi');
+    test.skip(!wifi.enabled, 'Wi-Fi is switched off');
+    test.skip(wifi.hotspot.active, 'the page shows no networks while the hotspot is on');
     await open(page, '/network/wifi');
     await expect(page.getByRole('button', { name: 'Hidden network' })).toBeVisible();
     // the name goes in as the dialog opens, before any later effect of the page can run: a
@@ -192,6 +195,47 @@ test.describe('shell', () => {
     await expect.poll(async () => (await getJson<Preferences>(request, '/preferences')).theme).toBe('light');
   });
 
+  // The hub answers a moment later, and the bar must not go back to the old value meanwhile.
+  test('a slider stays where it is let go, and takes quick key presses', async ({ page, request }) => {
+    const audio = await getJson<{ available: boolean }>(request, '/audio');
+    test.skip(!audio.available, 'this hub has no speaker');
+    const volume = async () => (await getJson<{ audio: { volume: number } }>(request, '/settings/hardware')).audio.volume;
+    const before = await volume();
+    await request.patch('/api/v2/settings/hardware', { data: { audio: { volume: 20 } } });
+    try {
+      await page.route('**/api/v2/settings/hardware', async (r) => {
+        if (r.request().method() === 'PATCH') await new Promise((done) => setTimeout(done, 150));
+        await r.continue();
+      });
+      await open(page, '/peripherals/audio');
+      const bar = page.getByLabel('Volume', { exact: true });
+      await bar.scrollIntoViewIfNeeded();
+      const box = (await bar.boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width * 0.2, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.8, y, { steps: 6 });
+      const at = await bar.inputValue();
+      await bar.evaluate((e) => {
+        const seen: string[] = ((window as unknown as { seen: string[] }).seen = []);
+        const look = () => {
+          seen.push((e as HTMLInputElement).value);
+          requestAnimationFrame(look);
+        };
+        look();
+      });
+      await page.mouse.up();
+      await expect.poll(volume).toBe(Number(at));
+      await page.waitForTimeout(400);
+      expect([...new Set(await page.evaluate(() => (window as unknown as { seen: string[] }).seen))]).toEqual([at]);
+      for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowLeft');
+      await expect.poll(volume).toBe(Number(at) - 5);
+      await expect(bar).toHaveValue(String(Number(at) - 5));
+    } finally {
+      await request.patch('/api/v2/settings/hardware', { data: { audio: { volume: before } } });
+    }
+  });
+
   test('Settings → System lists the fitted add-on modules', async ({ page }) => {
     // The tests build a release UI, which leaves a UPS board out of the list.
     const f = system.features;
@@ -201,6 +245,87 @@ test.describe('shell', () => {
     if (fitted.length) for (const m of fitted) await expect(row.locator('dd')).toContainText(m);
     else if (f.module_slots) await expect(row.locator('dd')).toHaveText('None');
     else await expect(row).toHaveCount(0);
+  });
+
+  test('the processor temperature shows only where the hub measures it', async ({ page, request }) => {
+    const { soc_temperature: celsius, live_details: before } = await (await request.get('/api/v2/metrics')).json();
+    const count = celsius === null ? 0 : 1;
+    const line = page.getByText(/^Temperature: -?\d+\s?°[CF]$/);
+    // with the live details on it is a figure of its own, with a chart
+    const figure = page.locator('section', { has: page.getByRole('heading', { name: 'Performance' }) }).getByText('Temperature', { exact: true });
+    try {
+      for (const live of [false, true]) {
+        await request.patch('/api/v2/metrics', { data: { live_details: live } });
+        await open(page, '/');
+        await expect(page.getByRole('heading', { name: 'Performance' })).toBeVisible();
+        await expect(line).toHaveCount(live ? 0 : count);
+        await expect(figure).toHaveCount(live ? count : 0);
+        if (live && count) await expect(figure.locator('xpath=../..').locator('svg')).toHaveCount(1);
+      }
+      await checkA11y(page, '/ (with the live details on)');
+    } finally {
+      await request.patch('/api/v2/metrics', { data: { live_details: before } });
+    }
+  });
+
+  test('the Bluetooth proxy for Home Assistant is the mode hci', async ({ page, request }) => {
+    const before = await (await request.get('/api/v2/settings/esphome')).json();
+    test.skip(!before.available, 'this hub has no ESPHome');
+    const choices = { 'Bluetooth proxy': 'hci', 'For apps on the hub': 'proxy', Off: 'off' };
+    const sent: unknown[] = [];
+    let now = { ...before, bluetooth_proxy_mode: 'off' };
+    // answered here: a change restarts the hub's second core
+    await page.route('**/api/v2/settings/esphome', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        sent.push(route.request().postDataJSON());
+        now = { ...now, ...route.request().postDataJSON() };
+      }
+      await route.fulfill({ json: now });
+    });
+    await open(page, '/settings/esphome');
+    const group = page.getByRole('region', { name: 'Bluetooth' });
+    await expect(group.getByRole('radio', { name: /^Off/ })).toBeChecked();
+    for (const [label, mode] of Object.entries(choices)) {
+      await group.getByText(label, { exact: true }).click();
+      await expect(group.getByRole('radio', { name: new RegExp(`^${label}`) })).toBeChecked();
+      expect(sent.at(-1)).toEqual({ bluetooth_proxy_mode: mode });
+    }
+  });
+
+  test('restarting a radio asks first; a choice without firmware says so', async ({ page, request }) => {
+    const { radios } = await (await request.get('/api/v2/radios')).json();
+    test.skip(!radios.length, 'this hub has no radios');
+    const radio = radios[0];
+    // answered here: the real one interrupts the app that uses the radio
+    let asked = 0;
+    await page.route('**/api/v2/radios/*/reset', async (route) => {
+      asked++;
+      expect(route.request().url()).toContain(`/radios/${radio.index}/reset`);
+      await route.fulfill({
+        status: 202,
+        json: { id: 'test', kind: 'radio_reset', target: String(radio.index), state: 'succeeded', started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:00:01Z' },
+      });
+    });
+    // no firmware for any choice, as for the Z-Wave chip today
+    await page.route('**/api/v2/radios/*/firmware*', (route) => route.fulfill({ json: [] }));
+    await open(page, '/radios');
+    const button = page.getByRole('button', { name: 'Restart', exact: true }).first();
+    const ask = page.getByRole('dialog', { name: `Restart ${radio.chip}?` });
+    await button.click();
+    await expect(ask).toContainText('Its firmware and your paired devices stay');
+    if (radio.in_use_by) await expect(ask).toContainText('It pauses for a few seconds');
+    await checkA11y(page, '/radios (restart)');
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    await expect(ask).toHaveCount(0);
+    expect(asked).toBe(0);
+    await button.click();
+    await ask.getByRole('button', { name: 'Restart' }).click();
+    await expect(ask).toHaveCount(0);
+    expect(asked).toBe(1);
+    await page.getByRole('button', { name: 'Change firmware' }).first().click();
+    const flash = page.getByRole('dialog', { name: `Firmware for ${radio.chip}` });
+    await expect(flash).toContainText('No firmware has been published for this choice yet');
+    await expect(flash.getByRole('button', { name: 'Write firmware' })).toBeDisabled();
   });
 
   test('live details are turned off and on for the whole hub', async ({ page, request }) => {

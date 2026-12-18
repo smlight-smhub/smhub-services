@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use smhub_model::time::{now_unix, rfc3339};
 use smhub_sys::periph::{KEY_BTN1, KEY_BTN2};
 
-use super::{Action, ButtonSettings, Inner, Owner, buzzer, ir, leds, light, note};
+use super::{Action, ButtonSettings, Inner, Owner, audio, buzzer, ir, leds, light, note};
 use crate::state::{AppState, lock};
 
 /// A press held this long is a long press.
@@ -201,6 +201,7 @@ async fn run(hub: &AppState, which: Which, gesture: &str, a: &Action, feedback: 
         "stop_sound" => {
             lock(&hub.hw.st).find_until = None;
             buzzer::stop(hub, true).await;
+            audio::stop(hub, true);
             true
         }
         "toggle_light" => {
@@ -214,7 +215,11 @@ async fn run(hub: &AppState, which: Which, gesture: &str, a: &Action, feedback: 
         "play_sound" => {
             let text = a.preset.as_deref().and_then(|p| buzzer::melody_text(&lock(&hub.hw.st), p));
             match (text, a.preset.as_deref()) {
-                (Some(t), Some(p)) => buzzer::request(hub, p, &t, buzzer::Prio::Person, "button").await.is_ok(),
+                (Some(t), Some(p)) => {
+                    let buzzer = !a.output.on_buzzer() || buzzer::request(hub, p, &t, buzzer::Prio::Person, "button").await.is_ok();
+                    let speaker = !a.output.on_speaker() || audio::melody(hub, p, &t, buzzer::Prio::Person, "button").await.is_ok();
+                    buzzer && speaker
+                }
                 _ => false,
             }
         }

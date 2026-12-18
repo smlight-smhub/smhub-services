@@ -563,15 +563,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn decoded_codes_arrive_at_once() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-irdec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap_or_default();
         let p = bin.join("ir-keytable");
         let body = "#!/bin/sh\n[ -t 1 ] || exec sleep 30\necho 'Testing events. Please, press CTRL-C to abort.'\necho '1586.123: lirc protocol(rc6_0): scancode = 0x58 toggle=1'\nexec sleep 30\n";
-        std::fs::write(&p, body).unwrap_or_default();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        crate::testing::script(&p, body).unwrap_or_default();
         let sys = Sys::new(&root, Some(&bin));
         let stream = sys.ir_decoded_stream();
         assert!(stream.is_ok(), "the stream did not start");
@@ -587,15 +585,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn learning_waits_past_noise_and_ends_its_helper() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-ir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap_or_default();
         let script = |name: &str, body: String| {
             let p = bin.join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap_or_default();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+            crate::testing::script(&p, &format!("#!/bin/sh\n{body}\n")).unwrap_or_default();
         };
         let code: String = nec_raw(0x04, 0x08).iter().enumerate().map(|(i, v)| format!("{}{v} ", if i % 2 == 0 { '+' } else { '-' })).collect();
         let seen = root.join("seen");

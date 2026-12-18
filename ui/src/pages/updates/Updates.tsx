@@ -5,7 +5,7 @@ import { ArrowUpFromLine, Boxes, CircleCheck, Download, RefreshCw, RotateCw } fr
 import { api } from '../../api/client';
 import type { Channel, OsRelease, Updates as UpdatesState } from '../../api/types';
 import { t } from '../../text/i18n';
-import { relative } from '../../text/format';
+import { list, relative } from '../../text/format';
 import { confirm } from '../../state/confirm';
 import { latestOperation, operationStep, startOperation } from '../../state/operations';
 import { restartHub } from '../../state/power';
@@ -14,6 +14,7 @@ import { errorText, save } from '../../state/save';
 import { live, setLive, useLive } from '../../state/store';
 import { hubTime, useNow } from '../../state/system';
 import { toast } from '../../state/toasts';
+import { appTitle } from '../../kit/Bits';
 import { Button, LinkButton } from '../../kit/Button';
 import { Banner, Loading, ProgressBar } from '../../kit/Feedback';
 import { Choice, Switch } from '../../kit/Field';
@@ -94,6 +95,9 @@ export default function Updates() {
 
   const releases = u ? (advanced.value ? u.os.releases : u.os.releases.filter((r) => r.newer)) : [];
   const appUpdates = apps?.updates ?? u?.apps.updates ?? 0;
+  /** Updates this hub cannot install before its own software is newer. */
+  const waiting = (apps?.apps ?? []).filter((a) => a.installed && a.update_available && !a.compatible);
+  const waitsFor = [...new Set(waiting.map((a) => a.required_os ?? ''))];
 
   return (
     <Page
@@ -182,6 +186,11 @@ export default function Updates() {
                 {t('updates.toStore')}
               </LinkButton>
             </div>
+            {waitsFor.map((v) => (
+              <Banner key={v} tone="info">
+                {t('updates.needsOs', { version: v, apps: list(waiting.filter((a) => (a.required_os ?? '') === v).map((a) => appTitle(a.name))) })}
+              </Banner>
+            ))}
           </Section>
           <Section title={t('updates.settings')} id="channel">
             <Rows>

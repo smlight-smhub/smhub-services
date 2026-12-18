@@ -42,7 +42,7 @@ const SETTINGS: [page: string, anchor: string, label: Key, keywords?: string][] 
   ['backups', 'create', 'backups.create', 'download'],
   ['backups', 'restore', 'backups.restore', 'upload'],
   ['backups', 'factory', 'backups.factory', 'factory reset'],
-  ['system', 'power', 'system.power', 'reboot shutdown'],
+  ['system', 'power', 'apps.restart', 'reboot'],
   ['updates', 'channel', 'updates.channel', 'stable dev beta'],
   ['esphome', 'key', 'esphome.key', 'encryption home assistant'],
   ['ssh', 'keys', 'ssh.keys', 'public key authorized'],

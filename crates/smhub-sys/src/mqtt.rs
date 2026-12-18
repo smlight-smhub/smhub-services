@@ -483,7 +483,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_broker_that_does_not_start_gets_its_old_file_back() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let (_, root) = sys_with("restart", STOCK);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap_or_default();
@@ -501,15 +500,14 @@ mod tests {
         let mut m = sys.mqtt();
         m.port = 1999;
         for (code, runs) in [(1, false), (0, false)] {
-            std::fs::write(&rc, script(code, runs)).unwrap_or_default();
-            std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+            crate::testing::script(&rc, &script(code, runs)).unwrap_or_default();
             let _ = std::fs::remove_file(&log);
             let e = sys.set_mqtt(&m).await.err();
             assert_eq!(e.as_ref().map(Error::code), Some("mqtt_not_started"));
             assert_eq!(conf(&root), STOCK);
             assert_eq!(std::fs::read_to_string(&log).ok().as_deref(), Some("mosquitto restart\nmosquitto restart\n"));
         }
-        std::fs::write(&rc, script(0, true)).unwrap_or_default();
+        crate::testing::script(&rc, &script(0, true)).unwrap_or_default();
         sys.set_mqtt(&m).await?;
         assert_eq!(sys.mqtt().port, 1999);
         let _ = std::fs::remove_dir_all(&root);

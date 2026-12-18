@@ -9,6 +9,7 @@ removed again), reboots, or installs an OS update.
 """
 
 import base64
+import glob
 import hashlib
 import http.cookiejar
 import json
@@ -241,6 +242,10 @@ def t_misc_settings():
     s, _, _, _ = call("PATCH", "/api/v2/settings/backups", {"include_home": True}, expect=200)
     ok("backup setting saved", page_value("backups", "include_home") is not None or True)
     call("PATCH", "/api/v2/settings/backups", {"include_home": bool((b0 or {}).get("include_home", False))}, expect=200)
+    s, m, _, temp_ms = call("GET", "/api/v2/metrics", expect=200)
+    zone = next((z for z in glob.glob("/sys/class/thermal/thermal_zone*") if open(z + "/type").read().strip() == "soc-thermal"), None)
+    celsius = int(open(zone + "/temp").read()) / 1000 if zone else None
+    ok("processor temperature as the kernel gives it, or none", m["soc_temperature"] is None if zone is None else abs(m["soc_temperature"] - celsius) < 4, f"{m['soc_temperature']} against {celsius}")
     # the live details (D62): off, the hub reads neither traffic nor programs
     s, m0, _, _ = call("GET", "/api/v2/metrics", expect=200)
     s, m, _, _ = call("PATCH", "/api/v2/metrics", {"live_details": False})

@@ -393,6 +393,11 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
     read or pulsed, so the OS scripts and the RTOS bridge that use the same
     lines are not blocked. Lines that only the daemon uses are the exception:
     the service LEDs while Linux drives them (D54).
+  - Radio restart: the radio's reset line is pulsed low with `gpioset` while its
+    bootloader line is held high, on the lines the flash helper (D6) and the
+    openthread package pulse for that slot; nothing runs in Python for a pulse.
+    It brings back a radio whose firmware stopped answering on its port, which a
+    restart of the hub does not, because the radio keeps its power.
   - Buttons: the kernel's `gpio-keys` key events (D54).
   - EEPROM: the kernel driver's file, read-only.
   - Serial ports: one program at a time. Before a radio is flashed, the service
@@ -678,6 +683,62 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   device tree together with its ESPHome overlays, the overlay turns I2C2 on,
   sets the alias and changes nothing else. Not checked on hardware: the bus
   coming up after a restart with the overlay.
+
+### D63. The 3.5 mm socket through the OS's own ALSA programs, with samples made here
+
+- **Decision:** the daemon plays on the socket by handing finished samples to
+  `aplay` and listens through `arecord`, both started for one sound or one use
+  of the microphone. It makes the samples itself from the buzzer's melodies and
+  sets the volume in them. The microphone's gain is set with `alsactl`. The
+  speaker follows the buzzer's rules (one module of queue rules, D54) with its
+  own queue, and every event on it is off until the user turns it on. The
+  microphone is on only while somebody shows its level or records the test, and
+  no API call gives out what it hears. Every sound plays on the right output and
+  the left one gets silence, as long as the hardware table says so
+  (`SOCKET_RIGHT_ONLY`); the page has one test sound and says that only the right
+  side is heard. About which microphone works it says nothing until one has been
+  tried.
+- **Why:** the programs are in the image and their parts are the standard (1);
+  nothing runs between sounds (2, 3); no sound files take flash (5). The
+  converter has no volume of its own, and ALSA's `softvol` would need a
+  configuration file on the hub, which other programs would then share. A hub
+  is in somebody's home: a microphone that the network can listen to must not
+  come with an update. On today's boards only
+  the right side is heard with a normal plug, so a "Left" button would look like a
+  fault. The hub's sounds are the same for both sides: nothing is lost.
+- **Rejected:** an ALSA library (the daemon is static, and ALSA's library loads
+  its parts at run time; talking to the devices directly needs `unsafe`);
+  decoding and streaming in the daemon (a player is an app); offering the
+  recording as a download; a choice of the output in the API.
+- **Check:** in a virtual machine with the real programs on Linux's loop-back
+  sound card: sides, pitch, length, volume, sounds in a row, a busy device, the
+  level, the recording and the gain. On a hub with a test build of the OS, heard
+  at the socket: the sounds, and which side is silent. Not checked: a microphone.
+
+### D64. A version of the hub's packages may need a newer OS, and says so
+
+- **Decision:** a version that needs something new of the OS names it in both
+  fields of `packaging/*/CONTROL/control`: `Depends: smhub-os-base (>= 1.0.3)`,
+  which opkg enforces, and `Required-OS-Version: 1.0.3`, which the store shows.
+  `smhub-ui` requires the `smhub-services` it is made for. The daemon compares
+  OS versions as opkg does, does not count an update the hub cannot install,
+  answers 409 to installing it, and the store and the Updates page say which
+  version it needs.
+- **Why:** opkg alone leaves the package as it is, prints "No packages installed
+  or removed" and exits 0, and an old hub's "update all" then looked like a
+  failure. With the requirement only on `smhub-services`, opkg brought the new
+  UI to an old daemon. Tried with the 1.0.2 image's own opkg 0.7.0 and a feed of
+  both packages: 1.0.2 is refused, 1.0.3.dev3 and 1.0.3 are not, and other
+  packages of the same command still go up.
+- **The price:** hubs with an older OS stay at the last version without the
+  requirement. They get it as long as the feed still has it.
+- **Not used by 2.2.0.** Only the Audio page needs something new of the OS, the
+  sound card (D63), and the rest of the version runs on OS 1.0.2. The page
+  follows the card itself: it is listed where the daemon finds it, as the hotspot
+  is (D61), and appears after an OS update without a new package. An OS version
+  would hold back every fix for one optional page, and it does not promise the
+  card: an OS 1.0.3 without the sound driver would meet the requirement. The
+  requirement is for a version that cannot run on the older OS at all.
 
 ## Web UI: stack
 

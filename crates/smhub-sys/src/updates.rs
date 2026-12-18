@@ -267,7 +267,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_installed_update_waits_for_a_restart() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-update-pending-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
@@ -278,12 +277,11 @@ mod tests {
         let sys = Sys::new(&root, Some(&bin));
         assert_eq!(sys.update_pending(), None);
         // a failed install notes nothing
-        std::fs::write(&rauc, fake(1)).unwrap_or_default();
-        std::fs::set_permissions(&rauc, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        crate::testing::script(&rauc, &fake(1)).unwrap_or_default();
         assert!(sys.rauc_install("http://x/b.raucb", "2.1.0", |_, _| {}).await.is_err());
         assert_eq!(sys.update_pending(), None);
         // a successful one notes the version, read back by a new daemon
-        std::fs::write(&rauc, fake(0)).unwrap_or_default();
+        crate::testing::script(&rauc, &fake(0)).unwrap_or_default();
         let mut seen = Vec::new();
         assert!(sys.rauc_install("http://x/b.raucb", "2.1.0", |p, _| seen.push(p)).await.is_ok());
         assert_eq!(seen, vec![50]);

@@ -98,13 +98,13 @@ export function Notices({ loc }: { loc: string }) {
     return () => clearTimeout(id);
   }, [c]);
   const open = session.value?.mode === 'open' && !openDismissed && loc !== '/settings/accounts';
-  const showConn = p === 'off' || p === 'restarting' || lost;
+  const showConn = p === 'restarting' || lost;
   if (!showConn && !restartNotices.value.length && !open) return null;
   return (
     <div class={s.notices}>
       {showConn && (
-        <Banner tone={p === 'off' ? 'info' : 'warn'} live title={p === 'off' ? t('power.offNow') : p === 'restarting' ? t('power.restarting') : t('conn.lostTitle')}>
-          {p === 'off' ? t('power.offNowText') : p === 'restarting' ? t('power.restartingText') : t('conn.lostText')}
+        <Banner tone="warn" live title={p === 'restarting' ? t('power.restarting') : t('conn.lostTitle')}>
+          {p === 'restarting' ? t('power.restartingText') : t('conn.lostText')}
         </Banner>
       )}
       <RestartBar />

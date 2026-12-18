@@ -182,7 +182,7 @@ each puts back what it changes:
 | Script | Checks |
 |---|---|
 | `tests/hub/api_write_test.py` | the API's write paths |
-| `tests/hub/hardware_test.py` | light ring, LEDs, buttons, infrared, tokens (sound only with `--sound`) |
+| `tests/hub/hardware_test.py` | light ring, LEDs, buttons, infrared, tokens, the 3.5 mm socket (sound only with `--sound`) |
 | `tests/hub/services_compare.sh`, `services_states.sh` | service states against `rc-status` |
 | `tests/hub/downgrade_upgrade.sh` | 2.0 → 1.x → 2.0 with data kept (run it detached: 1.x's backup stops every app service, Tailscale included) |
 | `tests/hub/compare_run.sh`, `boot_timing.sh`, `compare.sh`, `measure.sh` | the measurements in `docs/report/`; `compare_run.sh` and `boot_timing.sh` run on your computer and reach the hub through a helper named in `SMHUB_SSH` (it runs `--root COMMAND` and `--put FILE DEST`) |

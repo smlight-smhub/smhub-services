@@ -672,8 +672,7 @@ mod tests {
         let rc = bin.join("rc-service");
         let log = root.join("calls");
         let script = |code: u8| format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {code}\n", log.display());
-        std::fs::write(&rc, script(1)).unwrap_or_default();
-        std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        crate::testing::script(&rc, &script(1)).unwrap_or_default();
         let conf = root.join("etc/ssh/sshd_config");
         std::fs::write(&conf, STOCK).unwrap_or_default();
         std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o644)).unwrap_or_default();
@@ -681,7 +680,7 @@ mod tests {
         assert!(sys.set_ssh_access(Some(false), None, None).await.is_err());
         assert_eq!(std::fs::read_to_string(&conf).ok().as_deref(), Some(STOCK));
         assert_eq!(std::fs::read_to_string(&log).ok().as_deref(), Some("sshd restart\nsshd restart\n"));
-        std::fs::write(&rc, script(0)).unwrap_or_default();
+        crate::testing::script(&rc, &script(0)).unwrap_or_default();
         assert!(matches!(sys.set_ssh_access(Some(false), None, None).await, Ok(true)));
         assert!(!sys.ssh_access().password_auth);
         assert_eq!(std::fs::metadata(&conf).map(|m| m.permissions().mode() & 0o777).ok(), Some(0o644));

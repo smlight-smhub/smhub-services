@@ -65,6 +65,7 @@ function lastLine(b: ButtonState) {
 export default function Buttons() {
   const hw = useLive('hardware');
   const ir = useLive('ir');
+  const speaker = !!useLive('audio')?.available;
   const set = useGet('/settings/hardware');
   const errors = useFieldErrors();
   const settings = set.data;
@@ -82,7 +83,7 @@ export default function Buttons() {
   const codes = (ir?.codes ?? []).map((c) => ({ value: c.id, label: c.device ? `${c.device} · ${c.name}` : c.name }));
   const actionAvailable = (a: ButtonAction['action']) => {
     if (!hw) return true;
-    if (a === 'stop_sound' || a === 'play_sound') return hw.buzzer.available;
+    if (a === 'stop_sound' || a === 'play_sound') return hw.buzzer.available || speaker;
     if (a === 'toggle_light') return hw.light.available;
     if (a === 'toggle_leds') return hw.leds.available;
     if (a === 'send_ir') return hw.ir.available;
@@ -110,6 +111,14 @@ export default function Buttons() {
               options={ACTIONS.map((x) => ({ value: x, label: t(`btn.a.${x}`), disabled: !actionAvailable(x) }))}
             />
             {a.action === 'play_sound' && <SelectField label={t('btn.sound')} value={a.preset ?? ''} onValue={(v) => patch(which, { [g]: { preset: v } })} options={sounds} />}
+            {a.action === 'play_sound' && speaker && (
+              <SelectField
+                label={t('btn.output')}
+                value={a.output}
+                onValue={(v) => patch(which, { [g]: { output: v } })}
+                options={(['buzzer', 'speaker', 'both'] as const).map((x) => ({ value: x, label: t(`audio.on.${x}`) }))}
+              />
+            )}
             {a.action === 'send_ir' && (codes.length ? <SelectField label={t('btn.code')} value={a.code ?? ''} onValue={(v) => patch(which, { [g]: { code: v } })} options={codes} /> : <p class="muted">{t('btn.noCodes')}</p>)}
             {a.action === 'call_url' && <UrlField value={a.url ?? ''} onSave={(url) => patch(which, { [g]: { url } })} />}
           </div>

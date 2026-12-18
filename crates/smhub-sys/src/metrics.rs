@@ -30,6 +30,8 @@ pub struct Storage {
 #[derive(Debug, Clone, Serialize)]
 pub struct Metrics {
     pub cpu_percent: f64,
+    /// The processor chip's temperature in °C; `None` where the OS has no sensor for it.
+    pub soc_temperature: Option<f64>,
     pub load: [f64; 3],
     pub memory: Usage,
     pub swap: Usage,
@@ -69,7 +71,24 @@ fn meminfo(text: &str) -> (Usage, Usage) {
     (Usage { total, used: total.saturating_sub(available) }, Usage { total: st, used: st.saturating_sub(sf) })
 }
 
+/// The sensor's range; a value outside it is no reading.
+const SOC_RANGE: std::ops::RangeInclusive<f64> = -40.0..=125.0;
+
 impl Sys {
+    /// The processor chip's temperature from the kernel's thermal zone of the type `soc-thermal`
+    /// (its number is not fixed). OS 1.0.2 and older do not have it.
+    fn soc_temperature(&self) -> Option<f64> {
+        let zones = std::fs::read_dir(self.p("/sys/class/thermal")).ok()?;
+        let zone = zones
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("thermal_zone"))
+            .map(|e| e.path())
+            .find(|z| crate::fsx::read_trim(&z.join("type")).as_deref() == Some("soc-thermal"))?;
+        let milli: f64 = crate::fsx::read_trim(&zone.join("temp"))?.parse().ok()?;
+        let t = (milli / 100.0).round() / 10.0;
+        SOC_RANGE.contains(&t).then_some(t)
+    }
+
     /// Whether something is mounted exactly at `mount_point`.
     pub fn is_mounted(&self, mount_point: &str) -> bool {
         std::fs::read_to_string(self.p("/proc/mounts"))
@@ -121,7 +140,7 @@ impl Sys {
         let storage = [self.storage("user", "/mnt/user"), self.storage("sdcard", "/mnt/sdcard")].into_iter().flatten().collect();
         let live_details = self.live_details.load(Ordering::Relaxed);
         let (traffic, programs) = if live_details { (self.traffic(), self.programs(now.map(|n| n.total))) } else { (Vec::new(), Vec::new()) };
-        Metrics { cpu_percent, load, memory, swap, uptime_s: self.uptime(), storage, live_details, traffic, programs }
+        Metrics { cpu_percent, soc_temperature: self.soc_temperature(), load, memory, swap, uptime_s: self.uptime(), storage, live_details, traffic, programs }
     }
 }
 
@@ -135,6 +154,28 @@ mod tests {
         assert_eq!(s.map(|s| (s.busy, s.total)), Some((200, 1000)));
         let (m, sw) = meminfo("MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n");
         assert_eq!((m.total, m.used, sw.total), (1_024_000, 614_400, 0));
+    }
+
+    #[test]
+    fn soc_temperature_by_the_zones_type() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("smhub-metrics-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("sys/class/thermal");
+        let sys = Sys::new(&root, None);
+        // an OS without the sensor: no value, and no error
+        assert_eq!(sys.metrics().soc_temperature, None);
+        for (n, kind, temp) in [("thermal_zone0", "battery", "21000"), ("thermal_zone1", "soc-thermal", "59828"), ("cooling_device0", "soc-thermal", "1")] {
+            std::fs::create_dir_all(dir.join(n))?;
+            std::fs::write(dir.join(n).join("type"), format!("{kind}\n"))?;
+            std::fs::write(dir.join(n).join("temp"), format!("{temp}\n"))?;
+        }
+        assert_eq!(sys.metrics().soc_temperature, Some(59.8));
+        // what the sensor cannot mean is no reading
+        for (text, want) in [("-5250\n", Some(-5.3)), ("125000\n", Some(125.0)), ("126000\n", None), ("-41000\n", None), ("\n", None), ("n/a\n", None)] {
+            std::fs::write(dir.join("thermal_zone1/temp"), text)?;
+            assert_eq!(sys.metrics().soc_temperature, want, "{text:?}");
+        }
+        std::fs::remove_dir_all(&root)
     }
 
     #[test]

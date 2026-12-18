@@ -73,6 +73,8 @@ export type Token = S['Token'];
 export type Owner = S['Owner'];
 export type Hardware = S['Hardware'];
 export type HardwareSettings = S['HardwareSettings'];
+export type Audio = S['Audio'];
+export type SoundJob = S['SoundJob'];
 export type ButtonAction = S['ButtonAction'];
 export type ButtonSettings = S['ButtonSettings'];
 export type ButtonState = S['ButtonState'];
@@ -100,6 +102,7 @@ export interface LiveResources {
   operations: Operations;
   vpn: Vpn;
   hardware: Hardware;
+  audio: Audio;
   ir: Ir;
 }
 export type LiveName = keyof LiveResources;

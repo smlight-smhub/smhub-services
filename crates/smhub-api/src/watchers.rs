@@ -20,6 +20,8 @@ const METRICS_EVERY: Duration = Duration::from_secs(3);
 /// How long to collect NetworkManager's reports before the network resources are published:
 /// changes come in bursts.
 const NM_QUIET: Duration = Duration::from_millis(800);
+/// What `nmcli monitor` says first, 0.2 s after its start, when nothing has changed.
+const NM_GREETING: &str = "NetworkManager is running";
 /// The longest this gets while publishing tells nothing new (see [`Quiet`]).
 const NM_QUIET_MAX: Duration = Duration::from_secs(30);
 
@@ -138,6 +140,8 @@ pub fn subscriptions_changed(hub: &AppState) {
 }
 
 /// Publish the network resources when `nmcli monitor` reports a change, while somebody listens.
+/// Its greeting is no change: who has just subscribed gets the first states anyway, and reading
+/// them again for the greeting doubled the work of opening a network page.
 async fn follow_network_manager(h: AppState, mut quiet: Quiet) {
     let mut c = h.sys.command("nmcli");
     c.arg("monitor").stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
@@ -146,7 +150,11 @@ async fn follow_network_manager(h: AppState, mut quiet: Quiet) {
     let mut lines = BufReader::new(out).lines();
     let mut published: Option<Instant> = None;
     let mut told = None;
-    while let Ok(Some(_)) = lines.next_line().await {
+    let mut first = true;
+    while let Ok(Some(line)) = lines.next_line().await {
+        if std::mem::take(&mut first) && line.trim() == NM_GREETING {
+            continue;
+        }
         // wait for the burst to end, then publish once: whatever came meanwhile is in it
         let deadline = tokio::time::sleep(quiet.wait(published.map(|t| t.elapsed())));
         tokio::pin!(deadline);
@@ -270,7 +278,6 @@ mod tests {
     #[tokio::test]
     async fn publishing_does_not_chase_its_own_echo() -> smhub_model::Result<()> {
         use crate::state::{BusEvent, Config, Hub};
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-nm-echo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
@@ -288,12 +295,12 @@ case "$*" in
 esac
 "#
         );
-        std::fs::write(bin.join("nmcli"), nmcli)?;
-        std::fs::set_permissions(bin.join("nmcli"), std::fs::Permissions::from_mode(0o755))?;
+        crate::testing::script(&bin.join("nmcli"), &nmcli)?;
         // a named pipe hands each report on at once; held open here, it keeps what is written
         // before the monitor listens and never ends
         assert!(std::process::Command::new("mkfifo").arg(root.join("reports")).status()?.success());
         let mut reports = std::fs::OpenOptions::new().read(true).write(true).open(root.join("reports"))?;
+        std::io::Write::write_all(&mut reports, b"NetworkManager is running\n")?;
         let mut report = || std::io::Write::write_all(&mut reports, b"wlan0: connected\n");
         let profile = |ssid: &str| std::fs::write(root.join("profile"), format!("802-11-wireless.ssid:{ssid}\nconnection.autoconnect:yes\n"));
         profile("SMHUB-12CD")?;
@@ -316,6 +323,8 @@ esac
             .await
             .ok()
         };
+        // the greeting alone publishes nothing
+        assert_eq!(next(Duration::from_secs(1)).await, None);
         report()?;
         let first = next(Duration::from_secs(10)).await;
         assert_eq!(first.as_deref(), Some("SMHUB-12CD"));

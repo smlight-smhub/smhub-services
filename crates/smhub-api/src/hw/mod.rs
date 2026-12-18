@@ -1,14 +1,16 @@
 //! The hub's own hardware (docs/peripherals.md): one module per device behind one API. Each
 //! device has an ESPHome backend (the second core owns it) and a Linux backend (the main
 //! computer does). Every caller passes the same queues and rules; hub events can sound the
-//! buzzer and show signals on the ring; night mode and the user button's gestures live here.
+//! buzzer and the speaker and show signals on the ring; night mode and the user button's gestures live here.
 
+pub mod audio;
 pub mod button;
 pub mod buzzer;
 pub mod esp;
 pub mod ir;
 pub mod leds;
 pub mod light;
+pub mod queue;
 pub mod routes;
 pub mod ups;
 
@@ -101,6 +103,33 @@ pub struct EventSounds {
     pub power: bool,
 }
 
+impl EventSounds {
+    /// Whether an event is switched on.
+    fn on(&self, what: &str) -> bool {
+        match what {
+            "update_done" => self.update_done,
+            "failed" => self.failed,
+            "crashed" => self.crashed,
+            "backup_done" => self.backup_done,
+            "started" => self.started,
+            "power" => self.power,
+            _ => false,
+        }
+    }
+}
+
+/// The preset an event plays, on the buzzer and on the speaker.
+fn event_preset(what: &str) -> Option<&'static str> {
+    Some(match what {
+        "update_done" => "success",
+        "failed" => "error",
+        "crashed" => "warning",
+        "backup_done" => "notification",
+        "started" => "startup",
+        "power" => "shutdown",
+        _ => return None,
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Melody {
@@ -142,6 +171,46 @@ impl Default for LedSettings {
     }
 }
 
+/// The speaker and the microphone on the 3.5 mm socket (full-size SMHUB).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AudioSettings {
+    /// 1 to 100.
+    pub volume: u32,
+    /// Nothing plays on the speaker.
+    pub mute: bool,
+    /// The microphone's gain in dB: 0 to 48 in steps of 2, as the converter takes it.
+    pub mic_gain: u32,
+    /// The hub events that sound on the speaker (`sounds.events` are the buzzer's).
+    pub events: EventSounds,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { volume: 50, mute: false, mic_gain: 0, events: EventSounds::default() }
+    }
+}
+
+/// Where a button's sound plays.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Output {
+    #[default]
+    Buzzer,
+    Speaker,
+    Both,
+}
+
+impl Output {
+    pub fn on_buzzer(self) -> bool {
+        self != Self::Speaker
+    }
+
+    pub fn on_speaker(self) -> bool {
+        self != Self::Buzzer
+    }
+}
+
 /// What a button gesture does.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -151,11 +220,13 @@ pub struct Action {
     pub preset: Option<String>,
     pub code: Option<String>,
     pub url: Option<String>,
+    /// For `play_sound`.
+    pub output: Output,
 }
 
 impl Default for Action {
     fn default() -> Self {
-        Self { action: "none".into(), preset: None, code: None, url: None }
+        Self { action: "none".into(), preset: None, code: None, url: None, output: Output::default() }
     }
 }
 
@@ -189,15 +260,29 @@ pub struct Settings {
     /// BTN2: the second from the left, and the only one of Nano and Nano MR.
     pub button2: ButtonSettings,
     pub ir: IrSettings,
+    pub audio: AudioSettings,
 }
 
 impl Settings {
+    /// What is about the speaker and the microphone, which only the full-size SMHUB has.
+    fn audio_part(&self) -> (&AudioSettings, [Output; 6]) {
+        let outputs = |b: &ButtonSettings| [b.short.output, b.double.output, b.long.output];
+        let ([a, b, c], [d, e, f]) = (outputs(&self.button), outputs(&self.button2));
+        (&self.audio, [a, b, c, d, e, f])
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !self.sounds.quiet.valid() {
             return Err(Error::invalid("sounds.quiet", "use HH:MM"));
         }
         if !self.leds.night.valid() {
             return Err(Error::invalid("leds.night", "use HH:MM"));
+        }
+        if !(1..=100).contains(&self.audio.volume) {
+            return Err(Error::invalid("audio.volume", "1 to 100"));
+        }
+        if self.audio.mic_gain > 48 || !self.audio.mic_gain.is_multiple_of(2) {
+            return Err(Error::invalid("audio.mic_gain", "0 to 48 dB in steps of 2"));
         }
         if self.sounds.melodies.len() > 32 {
             return Err(Error::invalid("sounds.melodies", "at most 32 melodies"));
@@ -253,7 +338,8 @@ pub fn merge(base: &mut Value, patch: &Value) {
 #[derive(Debug, Clone, Serialize)]
 pub struct Activity {
     pub at: String,
-    /// `sound`, `light`, `leds`, `ir_send`, `ir_received`, `button`, `find`, `signal`
+    /// `sound`, `speaker`, `mic`, `light`, `leds`, `ir_send`, `ir_received`, `button`, `find`,
+    /// `signal`
     pub kind: &'static str,
     pub detail: String,
     pub by: String,
@@ -264,6 +350,7 @@ pub(crate) struct Inner {
     pub settings: Settings,
     pub esp: esp::EspInfo,
     pub buzzer: buzzer::Buzzer,
+    pub audio: audio::Audio,
     pub light: light::Light,
     pub leds: leds::Leds,
     pub button: button::Button,
@@ -281,6 +368,7 @@ pub struct Hw {
     pub(crate) esp_tx: Mutex<Option<mpsc::Sender<smhub_sys::esphome::Command>>>,
     pub(crate) esp_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) buzzer_wake: Notify,
+    pub(crate) audio_wake: Notify,
     pub(crate) light_tx: Mutex<Option<mpsc::Sender<light::Frame>>>,
     pub(crate) leds_child: Mutex<Option<tokio::process::Child>>,
     pub(crate) ir_tx: Mutex<Option<mpsc::Sender<ir::SendJob>>>,
@@ -300,6 +388,7 @@ impl Default for Hw {
                 settings: Settings::default(),
                 esp: esp::EspInfo::default(),
                 buzzer: buzzer::Buzzer::default(),
+                audio: audio::Audio::default(),
                 light: light::Light::default(),
                 leds: leds::Leds::default(),
                 button: button::Button::default(),
@@ -313,6 +402,7 @@ impl Default for Hw {
             esp_tx: Mutex::new(None),
             esp_task: Mutex::new(None),
             buzzer_wake: Notify::new(),
+            audio_wake: Notify::new(),
             light_tx: Mutex::new(None),
             leds_child: Mutex::new(None),
             ir_tx: Mutex::new(None),
@@ -390,6 +480,7 @@ pub async fn start(hub: &AppState) {
     detect(hub).await;
     esp::start(hub).await;
     buzzer::start(hub);
+    audio::start(hub);
     light::start(hub);
     leds::start(hub);
     button::refresh(hub);
@@ -454,6 +545,17 @@ pub async fn patch_settings(hub: &AppState, patch: &Value) -> Result<Value> {
     merge(&mut merged, patch);
     let next: Settings = serde_json::from_value(merged).map_err(|e| Error::bad(format!("settings: {e}")))?;
     next.validate()?;
+    let (same_audio, gain) = {
+        let st = lock(&hub.hw.st);
+        (st.settings.audio_part() == next.audio_part(), st.settings.audio.mic_gain)
+    };
+    if !same_audio && !hub.sys.model().audio {
+        return Err(Error::Unavailable(audio::NO_SOCKET.into()));
+    }
+    // before it is saved: a gain the converter did not take is not kept
+    if gain != next.audio.mic_gain && hub.sys.sound_card() {
+        hub.sys.mic_gain(next.audio.mic_gain).await?;
+    }
     let text = serde_json::to_string(&next)?;
     hub.store.run(move |db| db.set_hub_setting("hardware", &text)).await?;
     let before = std::mem::replace(&mut lock(&hub.hw.st).settings, next.clone());
@@ -465,6 +567,9 @@ pub async fn patch_settings(hub: &AppState, patch: &Value) -> Result<Value> {
     }
     if before.ir != next.ir {
         ir::listen_refresh(hub);
+    }
+    if next.audio.mute && !before.audio.mute {
+        audio::stop(hub, true);
     }
     hub.publish_later(&["hardware"]);
     Ok(serde_json::to_value(&next)?)
@@ -546,23 +651,17 @@ pub(crate) async fn events_quiet(hub: &AppState) -> bool {
 pub(crate) fn event(hub: &AppState, what: &'static str) {
     let h = Arc::clone(hub);
     tokio::spawn(async move {
-        let (sound, preset) = {
+        let Some(preset) = event_preset(what) else { return };
+        let Some(melody) = smhub_model::rtttl::preset(preset) else { return };
+        let (on_buzzer, on_speaker) = {
             let st = lock(&h.hw.st);
-            let e = &st.settings.sounds.events;
-            match what {
-                "update_done" => (e.update_done, "success"),
-                "failed" => (e.failed, "error"),
-                "crashed" => (e.crashed, "warning"),
-                "backup_done" => (e.backup_done, "notification"),
-                "started" => (e.started, "startup"),
-                "power" => (e.power, "shutdown"),
-                _ => (false, "beep"),
-            }
+            (st.settings.sounds.events.on(what), st.settings.audio.events.on(what))
         };
-        if sound {
-            if let Some(r) = smhub_model::rtttl::preset(preset) {
-                let _ = buzzer::request(&h, preset, r, buzzer::Prio::Event, "hub").await;
-            }
+        if on_buzzer {
+            let _ = buzzer::request(&h, preset, melody, buzzer::Prio::Event, "hub").await;
+        }
+        if on_speaker {
+            let _ = audio::melody(&h, preset, melody, buzzer::Prio::Event, "hub").await;
         }
     });
 }
@@ -698,5 +797,42 @@ mod tests {
         assert!(bad.validate().is_err());
         bad.button.long = Action { action: "play_sound".into(), preset: Some("doorbell".into()), ..Action::default() };
         assert!(bad.validate().is_ok());
+        for (volume, mic_gain, ok) in [(1, 0, true), (100, 48, true), (0, 0, false), (101, 0, false), (50, 3, false), (50, 50, false)] {
+            let audio = AudioSettings { volume, mic_gain, ..AudioSettings::default() };
+            assert_eq!(Settings { audio, ..Settings::default() }.validate().is_ok(), ok, "{volume} {mic_gain}");
+        }
+    }
+
+    /// Settings saved by an earlier version have no speaker in them: nothing starts to sound.
+    #[test]
+    fn settings_without_a_speaker() {
+        let old = r#"{"sounds":{"mute":false,"events":{"failed":true}},"button":{"short":{"action":"play_sound","preset":"beep","code":null,"url":null}}}"#;
+        let s: Settings = serde_json::from_str(old).unwrap_or_default();
+        assert!(s.sounds.events.on("failed") && !s.sounds.events.on("power"));
+        assert_eq!(s.audio, AudioSettings::default());
+        assert_eq!(s.audio.events, EventSounds::default());
+        assert!(s.button.short.output.on_buzzer() && !s.button.short.output.on_speaker());
+    }
+
+    #[test]
+    fn every_event_has_a_preset_that_exists() {
+        for e in ["update_done", "failed", "crashed", "backup_done", "started", "power"] {
+            assert!(event_preset(e).and_then(smhub_model::rtttl::preset).is_some(), "{e}");
+        }
+        assert_eq!(event_preset("other"), None);
+    }
+
+    #[test]
+    fn what_is_about_the_speaker() {
+        let a = Settings::default();
+        let mut b = a.clone();
+        b.sounds.mute = true;
+        b.button2.long.action = "stop_sound".into();
+        assert!(a.audio_part() == b.audio_part());
+        b.button2.long.output = Output::Both;
+        assert!(a.audio_part() != b.audio_part());
+        b = a.clone();
+        b.audio.mute = true;
+        assert!(a.audio_part() != b.audio_part());
     }
 }

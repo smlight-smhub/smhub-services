@@ -1,7 +1,8 @@
 // Radios: one card per slot. Flashing is a guided flow: choose what the
-// radio should do, pick firmware, confirm, and watch the progress live.
+// radio should do, pick firmware, confirm, and watch the progress live. A radio
+// that stopped answering can be restarted with its reset line.
 import { useEffect, useState } from 'preact/hooks';
-import { CircleCheck, Cpu, Radio as RadioIcon, TriangleExclamationPoint, Zap } from 'lucide-preact';
+import { CircleCheck, Cpu, Radio as RadioIcon, RotateCw, TriangleExclamationPoint, Zap } from 'lucide-preact';
 import { api } from '../../api/client';
 import type { Firmware, Radio, RadioMode } from '../../api/types';
 import { t } from '../../text/i18n';
@@ -173,9 +174,39 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
   );
 }
 
+function RestartDialog({ radio, onClose }: { radio: Radio | null; onClose: () => void }) {
+  const [starting, setStarting] = useState(false);
+  if (!radio) return <Dialog open={false} onClose={onClose} title="" />;
+  const restart = async () => {
+    setStarting(true);
+    await startOperation(() => api.post('/radios/{index}/reset', { path: { index: radio.index } }));
+    setStarting(false);
+    onClose();
+  };
+  return (
+    <Dialog
+      open={!!radio}
+      onClose={onClose}
+      title={t('radio.restartTitle', { chip: radio.chip })}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" icon={RotateCw} busy={starting} onClick={() => void restart()}>
+            {t('radio.restart')}
+          </Button>
+        </>
+      }
+    >
+      <p>{t('radio.restartText')}</p>
+      {radio.in_use_by && <p class={c.note}>{t('radio.restartInUse', { app: appTitle(radio.in_use_by) })}</p>}
+    </Dialog>
+  );
+}
+
 export default function Radios() {
   const r = useLive('radios');
   const [flashing, setFlashing] = useState<Radio | null>(null);
+  const [restarting, setRestarting] = useState<Radio | null>(null);
   return (
     <Page title={t('nav.radios')} subtitle={t('nav.radiosDesc')}>
       {!r ? (
@@ -183,17 +214,18 @@ export default function Radios() {
       ) : (
         <div class={c.grid}>
           {r.radios.map((radio) => (
-            <RadioCard key={radio.index} radio={radio} onFlash={() => setFlashing(radio)} />
+            <RadioCard key={radio.index} radio={radio} onFlash={() => setFlashing(radio)} onRestart={() => setRestarting(radio)} />
           ))}
         </div>
       )}
       <FlashDialog radio={flashing} onClose={() => setFlashing(null)} />
+      <RestartDialog radio={restarting} onClose={() => setRestarting(null)} />
     </Page>
   );
 }
 
-function RadioCard({ radio, onFlash }: { radio: Radio; onFlash: () => void }) {
-  const op = latestOperation(['radio_flash'], String(radio.index));
+function RadioCard({ radio, onFlash, onRestart }: { radio: Radio; onFlash: () => void; onRestart: () => void }) {
+  const op = latestOperation(['radio_flash', 'radio_reset'], String(radio.index));
   const busy = op?.state === 'running';
   const finishing = useStillFinishing(op);
   return (
@@ -202,9 +234,14 @@ function RadioCard({ radio, onFlash }: { radio: Radio; onFlash: () => void }) {
       icon={RadioIcon}
       action={radio.in_use_by ? <Dot tone="ok" label={t('radio.usedBy', { app: appTitle(radio.in_use_by) })} /> : <Dot tone="neutral" label={t('radio.free')} />}
       footer={
-        <Button variant="primary" icon={Zap} disabled={busy} onClick={onFlash}>
-          {t('radio.update')}
-        </Button>
+        <>
+          <Button variant="primary" icon={Zap} disabled={busy} onClick={onFlash}>
+            {t('radio.update')}
+          </Button>
+          <Button icon={RotateCw} disabled={busy} onClick={onRestart}>
+            {t('radio.restart')}
+          </Button>
+        </>
       }
     >
       <Facts
@@ -219,7 +256,7 @@ function RadioCard({ radio, onFlash }: { radio: Radio; onFlash: () => void }) {
           [t('radio.key'), advanced.value && <span class="mono">{radio.key}</span>],
         ]}
       />
-      {busy && op && <ProgressBar value={op.progress} label={t('radio.flashing', { version: '' })} />}
+      {busy && op && <ProgressBar value={op.progress} label={op.kind === 'radio_reset' ? t('op.radio_reset.running') : t('radio.flashing', { version: '' })} />}
       {finishing && <p class={c.note}>{t('radio.stillFinishing')}</p>}
     </Card>
   );

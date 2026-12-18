@@ -212,6 +212,11 @@ pub async fn apps_upgrade(State(hub): State<AppState>) -> ApiResult<Response> {
 pub async fn app_action(State(hub): State<AppState>, Path((name, action)): Path<(String, String)>) -> ApiResult<Response> {
     smhub_sys::packages::check_package(&name)?;
     let system = apps::SYSTEM_PACKAGES.contains(&name.as_str());
+    if matches!(action.as_str(), "install" | "upgrade") {
+        if let Some(v) = apps::needs_os(&hub, &name) {
+            return Err(Error::Conflict(format!("{name} needs hub version {v} or newer")).into());
+        }
+    }
     match action.as_str() {
         "install" => {
             if hub.sys.package(&name).is_none() {
@@ -734,6 +739,77 @@ pub async fn radio_flash(State(hub): State<AppState>, Path(index): Path<u8>, Jso
         h2.publish_later(&["radios", "services", "apps"]);
     });
     Ok(op_response(op_id_snapshot(&hub, "radio_flash")))
+}
+
+/// The service that uses a radio: the one holding its port, else an installed app whose serial
+/// port setting is this port and whose service runs or crashed. The second covers an app that
+/// restarts in a loop because the radio stopped answering: it holds the port only for moments.
+async fn radio_user(hub: &AppState, port: &str) -> Option<String> {
+    if let Some(s) = hub.sys.service_holding(port) {
+        return Some(s);
+    }
+    let apps: Vec<String> = hub.sys.installed_packages().into_keys().collect();
+    let p = port.to_owned();
+    let using = hub
+        .store
+        .run(move |db| {
+            let mut out = Vec::new();
+            for name in apps {
+                if let Some(row) = db.app(&name)? {
+                    if db.app_settings(row.id)?.get("serial_port").is_some_and(|v| *v == p) {
+                        out.push(name);
+                    }
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .unwrap_or_default();
+    let states = hub.sys.services().await;
+    using.into_iter().map(|name| smhub_sys::services::service_for_package(hub.sys.package_schema(&name).as_ref(), &name)).find(|svc| {
+        states.get(svc.as_str()).is_some_and(|s| matches!(s, smhub_sys::services::State::Started | smhub_sys::services::State::Crashed))
+    })
+}
+
+/// Restart a radio's chip. The app that uses it is stopped first and started again, also by the
+/// next start of the daemon if the daemon ends in between.
+pub async fn radio_reset(State(hub): State<AppState>, Path(index): Path<u8>) -> ApiResult<Response> {
+    let slot = slot_of(&hub, index)?;
+    let op = hub.start_op("radio_reset", Some(index.to_string()))?;
+    let h2 = Arc::clone(&hub);
+    tokio::spawn(async move {
+        let holder = radio_user(&h2, &slot.port).await;
+        if let Some(svc) = &holder {
+            if let Err(e) = h2.sys.radio_service_stopped(index, svc) {
+                tracing::warn!("radio {index}: cannot note that {svc} is stopped: {e}");
+            }
+            op.progress(None, Some("stopping"));
+            let _ = h2.sys.service_action(svc, "stop").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        op.progress(None, Some("resetting"));
+        let mut r = h2.sys.radio_reset(&slot).await;
+        if let Some(svc) = &holder {
+            if h2.stopping_now() {
+                tracing::warn!("radio {index}: the daemon is stopping; {svc} starts again at its next start");
+            } else {
+                op.progress(None, Some("starting"));
+                let started = h2.sys.service_action(svc, "start").await;
+                h2.sys.radio_service_settled(index);
+                if let Err(e) = started {
+                    tracing::warn!("radio {index}: starting {svc} again: {e}");
+                    r = r.and(Err(e));
+                }
+            }
+        }
+        match &r {
+            Ok(()) => tracing::info!("radio {index} restarted"),
+            Err(e) => tracing::warn!("radio {index}: restart: {e}"),
+        }
+        op.finish(&r);
+        h2.publish_later(&["radios", "services", "apps"]);
+    });
+    Ok(op_response(op_id_snapshot(&hub, "radio_reset")))
 }
 
 // ---------------------------------------------------------------- updates

@@ -1,3 +1,15 @@
+## v2.2.0-1
+_released on 20261218, development channel_
+
+* Metrics report the temperature of the processor chip where the OS has its sensor, which OS 1.0.2 does not
+* Audio on SMHUB Essential and Premium, where the OS has the sound card, which OS 1.0.2 does not: the 3.5 mm socket plays the hub's sounds and melodies, with volume and mute, under the buzzer's rules; each hub event can sound on the buzzer, the speaker or both; the microphone's gain, its level and a test recording that never leaves the hub
+* Buttons: a sound can play on the buzzer, the speaker or both
+* Sounds that are asked for at the same moment play in the order they came
+* Apps: an update that needs a newer hub version is not counted or tried, and the answer says which version it needs
+* Radios: a radio that stopped answering can be restarted through its reset line; the app that uses it is stopped and started again
+* Radios: flashing or restarting a radio no longer stops the SSH server or the hub's own service when somebody's program, started over SSH or in the terminal, has the radio's port open
+* Network: opening a page that shows the network reads it once instead of twice
+
 ## v2.1.1-1
 _released on 20261218, development channel_
 

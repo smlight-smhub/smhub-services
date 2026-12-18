@@ -81,11 +81,15 @@ function AppTile({ a }: { a: AppSummary }) {
                 ) : (
                   <span class={c.note}>{t('apps.needsOs', { version: a.required_os ?? '' })}</span>
                 ))}
-              {a.installed && a.update_available && (
-                <Button size="sm" variant="soft" icon={ArrowUpFromLine} onClick={() => void upgrade(a.name)} disabled={!a.compatible}>
-                  {t('apps.upgrade')}
-                </Button>
-              )}
+              {a.installed &&
+                a.update_available &&
+                (a.compatible ? (
+                  <Button size="sm" variant="soft" icon={ArrowUpFromLine} onClick={() => void upgrade(a.name)}>
+                    {t('apps.upgrade')}
+                  </Button>
+                ) : (
+                  <span class={c.note}>{t('apps.needsOs', { version: a.required_os ?? '' })}</span>
+                ))}
               {url && (
                 <LinkButton size="sm" href={url} external={!a.sidebar} icon={ExternalLink}>
                   {t('apps.open')}

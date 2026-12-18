@@ -1,3 +1,17 @@
+## v2.2.0-1
+_released on 20261218, development channel_
+
+* Peripherals → Audio on SMHUB Essential and Premium, on hubs whose OS has the sound card: volume, mute and a test sound, the hub's sounds on the speaker, where each hub event sounds, and the microphone with a live level and a short test recording
+* Apps and Updates say which hub version an update needs when this hub is older
+* Buzzer: "Playing" no longer stays on the page after Stop
+* Sliders stay where they are let go instead of jumping back for a moment, and take quick presses of the arrow keys
+* Home: the temperature of the processor, in the unit the user chose, on hubs whose OS measures it; with a small chart while live app and network details are on
+* Radios: a Restart button brings back a radio that an app cannot reach
+* Radios: says when no firmware has been published for a choice yet, as for Z-Wave today
+* Settings → ESPHome: the Bluetooth choices were the wrong way round. "Bluetooth proxy" is now the one that Home Assistant can use; if you chose it before, choose it again
+* Settings → System: no "Power off" any more, because the hub cannot switch its own power off; to turn the hub off, unplug it
+* Terminal: the line that says a session has ended is easier to read
+
 ## v2.1.1-1
 _released on 20261218, development channel_
 

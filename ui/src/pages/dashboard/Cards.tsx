@@ -9,10 +9,10 @@ import { sendCode } from '../../state/hardware';
 import { Button } from '../../kit/Button';
 import type { Interface, Metrics } from '../../api/types';
 import { t } from '../../text/i18n';
-import { bytes, duration, mbps, num, percent, rate } from '../../text/format';
+import { bytes, duration, mbps, num, percent, rate, temperature } from '../../text/format';
 import { advanced } from '../../state/prefs';
 import { appCommand, appWebUrl } from '../../state/apps';
-import { cpuHistory, memoryHistory, trafficHistory } from '../../state/metrics';
+import { cpuHistory, memoryHistory, temperatureHistory, trafficHistory } from '../../state/metrics';
 import { useLive } from '../../state/store';
 import { features, system, uptimeAt, useNow } from '../../state/system';
 import { modulesFact } from './modules';
@@ -37,7 +37,18 @@ export function PerformanceCard() {
           <Tween class={s.metricValue} value={m.cpu_percent} format={(v) => percent(v)} />
         </div>
         <Sparkline values={cpuHistory.value} />
+        {m.soc_temperature != null && !m.live_details && <p class={s.metricNote}>{t('dash.cpuTemperature', { value: temperature(m.soc_temperature, 0) })}</p>}
       </div>
+      {m.soc_temperature != null && m.live_details && (
+        <div class={s.metric}>
+          <div class={s.metricHead}>
+            <span class={s.metricLabel}>{t('appearance.temperature')}</span>
+            <Tween class={s.metricValue} value={m.soc_temperature} format={(v) => temperature(v, 0)} />
+          </div>
+          {/* 0 to 100 °C and not fitted to the values: the sensor's steps of a third of a degree would look like mountains */}
+          <Sparkline values={temperatureHistory.value} />
+        </div>
+      )}
       <div class={s.metric}>
         <div class={s.metricHead}>
           <span class={s.metricLabel}>{t('dash.memory')}</span>

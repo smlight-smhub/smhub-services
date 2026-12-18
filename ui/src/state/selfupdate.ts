@@ -46,8 +46,9 @@ function clear() {
 
 /** Whether an update of this package (or of all apps) includes smhub-services. */
 export function updatesSelf(name?: string): boolean {
-  if (name !== undefined) return name === 'smhub-services';
-  return !!live('apps').peek()?.apps.some((a) => a.name === 'smhub-services' && a.update_available);
+  // smhub-ui brings the smhub-services it needs with it
+  if (name !== undefined && name !== 'smhub-ui') return name === 'smhub-services';
+  return !!live('apps').peek()?.apps.some((a) => a.name === 'smhub-services' && a.update_available && a.compatible);
 }
 
 /** Call before an update that includes smhub-services; pass its operation once it has started. */

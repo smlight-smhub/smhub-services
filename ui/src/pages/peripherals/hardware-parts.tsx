@@ -5,7 +5,7 @@
 import { useState } from 'preact/hooks';
 import { BellRing, Lightbulb, Moon, Play, Plus, Square, Trash, Volume2 } from 'lucide-preact';
 import { api } from '../../api/client';
-import type { Hardware, HardwareSettings, Owner } from '../../api/types';
+import type { Hardware, HardwareSettings, Owner, SoundJob } from '../../api/types';
 import { t, tx } from '../../text/i18n';
 import { percent, relative } from '../../text/format';
 import { useGet } from '../../state/get';
@@ -16,13 +16,14 @@ import { useLive } from '../../state/store';
 import { Button, IconButton } from '../../kit/Button';
 import { Banner } from '../../kit/Feedback';
 import { SelectField, Switch, TextArea, TextField } from '../../kit/Field';
-import { Actions, Rows, Section } from '../../kit/Page';
+import { Actions, Row, Rows, Section } from '../../kit/Page';
 import { Slider } from '../../kit/Slider';
 import { Status } from '../../kit/Status';
 import c from '../common.module.css';
 import s from './Hardware.module.css';
 
-export type Patch = (p: Record<string, unknown>, msg?: string) => void;
+/** Saves a change of the hardware settings; answers undefined when the hub refused it. */
+export type Patch = (p: Record<string, unknown>, msg?: string) => Promise<HardwareSettings | undefined>;
 
 /** The live hardware, its settings, and a way to change them: what both pages need. */
 export function useHardware() {
@@ -30,7 +31,7 @@ export function useHardware() {
   const set = useGet('/settings/hardware');
   const errors = useFieldErrors();
   const patch: Patch = (body, message) =>
-    void save<HardwareSettings>({
+    save<HardwareSettings>({
       target: set.sig,
       send: () => api.patch('/settings/hardware', { body }),
       errors,
@@ -64,6 +65,41 @@ export function EspNotice({ hw, owners }: { hw: Hardware; owners: Owner[] }) {
   );
 }
 
+/** A sound's name: a preset's, a melody's own, or the test recording. */
+export function soundName(label: string): string {
+  return label === 'recording' ? t('audio.recordingName') : tx(`hw.preset.${label}`, label);
+}
+
+/** What plays now, who started it, and how many sounds wait. */
+export function NowPlaying({ playing, waiting }: { playing: SoundJob; waiting: number }) {
+  return (
+    <>
+      <Status tone="busy" size="sm">
+        {t('hw.playing', { name: soundName(playing.label), by: playing.by })}
+      </Status>
+      {waiting > 0 && <span class="muted"> · {t('hw.waiting', { count: waiting })}</span>}
+    </>
+  );
+}
+
+/** A button for each preset and each of the user's melodies. */
+export function SoundButtons({ hw, settings, play }: { hw: Hardware; settings: HardwareSettings; play: (b: { sound: string }) => unknown }) {
+  return (
+    <div class={s.presets}>
+      {hw.presets.map((p) => (
+        <Button key={p} icon={Play} onClick={() => void play({ sound: p })}>
+          {tx(`hw.preset.${p}`, p)}
+        </Button>
+      ))}
+      {settings.sounds.melodies.map((m) => (
+        <Button key={m.name} icon={Play} variant="ghost" onClick={() => void play({ sound: m.name })}>
+          {m.name}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 export function Sounds({ hw, settings, patch }: { hw: Hardware; settings: HardwareSettings; patch: Patch }) {
   const [rtttl, setRtttl] = useState('');
   const [name, setName] = useState('');
@@ -91,24 +127,10 @@ export function Sounds({ hw, settings, patch }: { hw: Hardware; settings: Hardwa
       <OwnerNote owner={b.owner} />
       {b.playing && (
         <p aria-live="polite">
-          <Status tone="busy" size="sm">
-            {t('hw.playing', { name: tx(`hw.preset.${b.playing.label}`, b.playing.label), by: b.playing.by })}
-          </Status>
-          {b.queue.length > 0 && <span class="muted"> · {t('hw.waiting', { count: b.queue.length })}</span>}
+          <NowPlaying playing={b.playing} waiting={b.queue.length} />
         </p>
       )}
-      <div class={s.presets}>
-        {hw.presets.map((p) => (
-          <Button key={p} icon={Play} onClick={() => void play({ sound: p })}>
-            {tx(`hw.preset.${p}`, p)}
-          </Button>
-        ))}
-        {melodies.map((m) => (
-          <Button key={m.name} icon={Play} variant="ghost" onClick={() => void play({ sound: m.name })}>
-            {m.name}
-          </Button>
-        ))}
-      </div>
+      <SoundButtons hw={hw} settings={settings} play={play} />
       {advanced.value && (
         <details class={c.details}>
           <summary>{t('hw.ownMelody')}</summary>
@@ -149,7 +171,13 @@ export function Sounds({ hw, settings, patch }: { hw: Hardware; settings: Hardwa
   );
 }
 
-export function EventSounds({ settings, patch }: { settings: HardwareSettings; patch: Patch }) {
+type Place = 'off' | 'buzzer' | 'speaker' | 'both';
+
+/**
+ * The hub events that make a sound, with mute and quiet hours. With `speaker`, each event chooses
+ * between the buzzer and the speaker; the two pages that show it change the same settings.
+ */
+export function EventSounds({ settings, patch, speaker }: { settings: HardwareSettings; patch: Patch; speaker?: boolean }) {
   const e = settings.sounds.events;
   const q = settings.sounds.quiet;
   const events: [keyof typeof e, string][] = [
@@ -161,11 +189,24 @@ export function EventSounds({ settings, patch }: { settings: HardwareSettings; p
     ['power', t('hw.ev.power')],
   ];
   return (
-    <Section id="events" title={t('hw.eventSounds')} icon={Volume2} description={t('hw.eventSoundsDesc')}>
+    <Section id="events" title={t('hw.eventSounds')} icon={Volume2} description={speaker ? t('audio.eventsDesc') : t('hw.eventSoundsDesc')}>
       <Rows>
-        {events.map(([k, label]) => (
-          <Switch key={k} label={label} checked={e[k]} onChange={(v) => patch({ sounds: { events: { [k]: v } } })} />
-        ))}
+        {events.map(([k, label]) => {
+          if (!speaker) return <Switch key={k} label={label} checked={e[k]} onChange={(v) => patch({ sounds: { events: { [k]: v } } })} />;
+          const loud = settings.audio.events[k];
+          const place: Place = e[k] ? (loud ? 'both' : 'buzzer') : loud ? 'speaker' : 'off';
+          return (
+            <Row key={k} label={label}>
+              <SelectField<Place>
+                label={label}
+                hideLabel
+                value={place}
+                onValue={(v) => patch({ sounds: { events: { [k]: v === 'buzzer' || v === 'both' } }, audio: { events: { [k]: v === 'speaker' || v === 'both' } } })}
+                options={(['off', 'buzzer', 'speaker', 'both'] as const).map((x) => ({ value: x, label: t(`audio.on.${x}`) }))}
+              />
+            </Row>
+          );
+        })}
         <Switch label={t('hw.mute')} description={t('hw.muteDesc')} checked={settings.sounds.mute} onChange={(v) => patch({ sounds: { mute: v } })} />
         <Switch label={t('hw.quiet')} description={t('hw.quietDesc')} checked={q.enabled} onChange={(v) => patch({ sounds: { quiet: { enabled: v } } })} />
       </Rows>
@@ -181,8 +222,6 @@ export function EventSounds({ settings, patch }: { settings: HardwareSettings; p
 
 export function LightCard({ hw, settings, patch }: { hw: Hardware; settings: HardwareSettings; patch: Patch }) {
   const l = hw.light;
-  const [bri, setBri] = useState<number | null>(null);
-  const [speed, setSpeed] = useState<number | null>(null);
   const busy = !l.known && l.owner === 'esphome';
   return (
     <Section
@@ -218,16 +257,12 @@ export function LightCard({ hw, settings, patch }: { hw: Hardware; settings: Har
       </div>
       <Slider
         label={t('hw.brightness')}
-        value={bri ?? l.brightness}
+        value={l.brightness}
         min={1}
         max={100}
-        valueText={percent(bri ?? l.brightness)}
+        format={percent}
         disabled={busy}
-        onInput={setBri}
-        onValue={(v) => {
-          setBri(null);
-          void setLight({ brightness: v });
-        }}
+        onValue={(v) => setLight({ brightness: v })}
       />
       <SelectField
         label={t('hw.effect')}
@@ -239,15 +274,11 @@ export function LightCard({ hw, settings, patch }: { hw: Hardware; settings: Har
       {l.speed !== null && l.effect !== 'None' && (
         <Slider
           label={t('hw.speed')}
-          value={speed ?? l.speed}
+          value={l.speed}
           min={1}
           max={100}
-          valueText={percent(speed ?? l.speed)}
-          onInput={setSpeed}
-          onValue={(v) => {
-            setSpeed(null);
-            void setLight({ speed: v });
-          }}
+          format={percent}
+          onValue={(v) => setLight({ speed: v })}
         />
       )}
       {!l.per_led && advanced.value && <p class="muted">{t('hw.firmwareLimits')}</p>}
@@ -297,7 +328,8 @@ export function ActivityList({ hw, kinds }: { hw: Hardware; kinds: ActivityKind[
             <li key={i} class={c.item}>
               <div class={c.itemMain}>
                 <span class={c.itemTitle}>
-                  {tx(`hw.kind.${a.kind}`, a.kind)}: {a.detail}
+                  {tx(`hw.kind.${a.kind}`, a.kind)}
+                  {a.detail && `: ${a.kind === 'sound' || a.kind === 'speaker' ? soundName(a.detail) : a.detail}`}
                 </span>
                 <span class={c.itemMeta}>
                   {a.by} · {relative(a.at)} · {tx(`hw.result.${a.result}`, a.result)}

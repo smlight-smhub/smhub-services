@@ -4,7 +4,9 @@
 Run on the hub (standard library only):  python3 -I hardware_test.py [base URL] [--sound]
 Every change is put back at the end of its step: settings, the light ring's look, the
 LEDs, infrared codes, tokens. Without --sound it makes no sound; with it, it plays one
-short beep and stops one sound. It never learns infrared (that needs a remote).
+short beep on the buzzer, and on the 3.5 mm socket two sounds and a recording of
+5 s. On a hub with the socket it turns the microphone on for a few seconds; the recording
+it makes is deleted. It never learns infrared (that needs a remote).
 """
 
 import json
@@ -198,10 +200,73 @@ def t_sound(hw):
     call("POST", "/api/v2/hardware/buzzer/stop", {"clear": True}, expect=200)
 
 
+def wait_audio(pred, limit=8):
+    end = time.time() + limit
+    a = None
+    while time.time() < end:
+        s, a = call("GET", "/api/v2/audio")
+        if a and pred(a):
+            return a
+        time.sleep(0.1)
+    return a
+
+
+def t_audio():
+    s, system = call("GET", "/api/v2/system", expect=200)
+    s, a = call("GET", "/api/v2/audio", expect=200)
+    if not system or not a:
+        return
+    ok("the page is listed where the socket works", system["features"]["audio"] == a["available"], f"{system['features']['audio']} {a['available']}")
+    if not a["available"]:
+        why = "no driver in this OS" if system["family"] == "smhub" else "no socket on this model"
+        s, js = call("POST", "/api/v2/audio/play", {"sound": "beep"})
+        ok(f"the speaker refuses ({why})", s == 503, f"{s} {js}")
+        s, js = call("POST", "/api/v2/audio/mic", {"on": True})
+        ok(f"the microphone refuses ({why})", s == 503, f"{s} {js}")
+        return
+    s, st = call("GET", "/api/v2/settings/hardware", expect=200)
+    before = st["audio"]
+    s, js = call("POST", "/api/v2/audio/play", {"sound": "beep", "side": "left"})
+    ok("no request can choose the left output", s in (400, 422), f"{s}")
+    s, js = call("PATCH", "/api/v2/settings/hardware", {"audio": {"volume": 0}})
+    ok("a volume of 0 is refused with its field", s == 422 and js["error"]["field"] == "audio.volume", f"{s} {js}")
+    for gain in (24, 0):
+        s, js = call("PATCH", "/api/v2/settings/hardware", {"audio": {"mic_gain": gain}})
+        ok(f"a gain of {gain} dB is set and read back", s == 200 and js["audio"]["mic_gain"] == gain, f"{s} {js if s != 200 else ''}")
+    s, js = call("POST", "/api/v2/audio/mic", {"on": True}, expect=200)
+    a = wait_audio(lambda x: x["mic"]["level_db"] is not None or x["error"])
+    ok("the microphone gives a level", bool(a) and a["mic"]["level_db"] is not None, json.dumps(a["mic"]) + f" {a['error']}" if a else "")
+    s, js = call("POST", "/api/v2/audio/mic", {"on": False}, expect=200)
+    ok("the microphone goes off", bool(js) and not js["mic"]["on"])
+    call("PATCH", "/api/v2/settings/hardware", {"audio": {"mute": True}}, expect=200)
+    s, js = call("POST", "/api/v2/audio/play", {"sound": "beep"}, expect=200)
+    ok("a muted speaker plays nothing", bool(js) and js["reason"] == "muted", json.dumps(js))
+    call("PATCH", "/api/v2/settings/hardware", {"audio": {"mute": False}}, expect=200)
+    if SOUND:
+        for sound in ("beep", "chime"):
+            s, js = call("POST", "/api/v2/audio/play", {"sound": sound}, expect=200)
+            ok(f"the {sound} plays", bool(js) and js["result"] in ("playing", "queued"), json.dumps(js))
+        a = wait_audio(lambda x: x["playing"] is None and not x["queue"])
+        ok("both played without an error", bool(a) and a["error"] is None, a and a["error"])
+        call("POST", "/api/v2/audio/record", expect=200)
+        a = wait_audio(lambda x: x["recording"] or x["error"], 12)
+        ok("a recording of 5 s", bool(a) and bool(a["recording"]) and a["recording"]["ms"] == a["record_ms"], json.dumps(a and a["recording"]))
+        s, js = call("POST", "/api/v2/audio/recording/play", expect=200)
+        a = wait_audio(lambda x: x["playing"] is None and not x["queue"], 12)
+        ok("the recording played", bool(a) and a["error"] is None, a and a["error"])
+        s, js = call("DELETE", "/api/v2/audio/recording", expect=200)
+        ok("the recording is gone", bool(js) and js["recording"] is None)
+    else:
+        print("     (sounds and the recording skipped; pass --sound)")
+    call("PATCH", "/api/v2/settings/hardware", {"audio": before}, expect=200)
+    s, st = call("GET", "/api/v2/settings/hardware", expect=200)
+    ok("audio settings put back", bool(st) and st["audio"] == before)
+
+
 if __name__ == "__main__":
     hw, st, ir = t_read()
     if hw and st and ir:
-        for step in (lambda: t_settings(st), t_tokens, lambda: t_light(hw), lambda: t_leds(hw), lambda: t_ir(ir), lambda: t_sound(hw)):
+        for step in (lambda: t_settings(st), t_tokens, lambda: t_light(hw), lambda: t_leds(hw), lambda: t_ir(ir), lambda: t_sound(hw), t_audio):
             try:
                 step()
             except Exception as e:  # noqa: BLE001 - report and go on

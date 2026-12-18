@@ -1991,6 +1991,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/radios/{index}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                index: components["parameters"]["RadioIndex"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart the radio chip with its reset line; the app using the radio is stopped and started again
+         * @description For a radio that stopped answering on its serial port, which a restart of the hub does not bring back, because the radio keeps its power. The reset line is the one that flashing this radio pulses; the bootloader line is held high, so the firmware starts. Nothing is written to the radio. The app using the radio is the service holding its port, or an installed app whose serial_port setting is the port and whose service is started or crashed. The operation fails when the radio could not be reset or the app could not be started again.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    index: components["parameters"]["RadioIndex"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                202: components["responses"]["Operation"];
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/updates": {
         parameters: {
             query?: never;
@@ -3738,6 +3774,295 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The speaker and the microphone on the 3.5 mm socket now (also the `audio` resource)
+         * @description Full-size SMHUB only (`features.audio`). On other models every command below answers 503, as it does where the hub's system has no driver for the socket (`available` false).
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Audio */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Audio"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/play": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Play a sound on the speaker (a preset, one of the user's melodies, or RTTTL) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @description A preset id or the name of a saved melody */
+                        sound?: string;
+                        rtttl?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description What happened to the request */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlayResult"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop the sound that plays on the speaker (and, by default, those waiting) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @default true */
+                        clear?: boolean;
+                    };
+                };
+            };
+            responses: {
+                /** @description Audio */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Audio"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/mic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn the microphone on to show its level, or off
+         * @description It goes off by itself after 60 s; asking again makes it last 60 s from then. The level arrives in `mic` of the `audio` resource. The sound itself never leaves the hub: no call gives it out.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        on: boolean;
+                    };
+                };
+            };
+            responses: {
+                /** @description Audio */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Audio"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/record": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record the microphone for `record_ms`; 409 while a recording is being made
+         * @description For trying the microphone out. `recording` says when it is there. It is kept in memory for 5 minutes, replaces the one before, and can only be played on the hub's speaker.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Audio */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Audio"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/recording": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Forget the recording */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Audio */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Audio"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/recording/play": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Play the recording on the speaker; 404 when there is none */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description What happened to the request */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlayResult"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/hardware": {
         parameters: {
             query?: never;
@@ -3745,7 +4070,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Event sounds, quiet hours, night mode, signals, button actions, infrared listening */
+        /** Event sounds, quiet hours, night mode, signals, button actions, infrared listening, the speaker's volume and the microphone's gain */
         get: {
             parameters: {
                 query?: never;
@@ -4478,6 +4803,8 @@ export interface components {
                 ambient_light: boolean;
                 buzzer: boolean;
                 ir: boolean;
+                /** @description The board has the 3.5 mm socket and the hub's system the sound card for it; OS 1.0.2 and older have none */
+                audio: boolean;
                 /** @description The second core runs ESPHome */
                 esphome: boolean;
                 /** @description An SD card is mounted */
@@ -4599,6 +4926,8 @@ export interface components {
         };
         Metrics: {
             cpu_percent: number;
+            /** @description Temperature of the processor chip, not of the room or the case; null where the OS has no sensor for it (OS 1.0.2 and older) */
+            soc_temperature: number | null;
             load: number[];
             memory: components["schemas"]["Usage"];
             swap: components["schemas"]["Usage"];
@@ -4660,17 +4989,17 @@ export interface components {
         Operation: {
             id: string;
             /** @enum {string} */
-            kind: "app_install" | "app_remove" | "app_upgrade" | "apps_refresh" | "apps_upgrade" | "os_update" | "radio_flash" | "backup_restore" | "factory_restore";
-            /** @description What the operation acts on: the package name for app_install, app_remove and app_upgrade; the radio's index ("1") for radio_flash; the release version for os_update; null for the others. */
+            kind: "app_install" | "app_remove" | "app_upgrade" | "apps_refresh" | "apps_upgrade" | "os_update" | "radio_flash" | "radio_reset" | "backup_restore" | "factory_restore";
+            /** @description What the operation acts on: the package name for app_install, app_remove and app_upgrade; the radio's index ("1") for radio_flash and radio_reset; the release version for os_update; null for the others. */
             target?: string | null;
             /** @enum {string} */
             state: "running" | "succeeded" | "failed";
             progress?: number | null;
             /**
-             * @description Current step, a translation key. app_install, app_upgrade, apps_upgrade: installing. app_remove: removing. apps_refresh: updating_lists. radio_flash: downloading, stopping, preparing, flashing, writing, starting; a succeeded radio_flash ends with left_stopped when the app that used the radio stays stopped (POST /radios/{index}/flash). os_update: preparing, downloading, verifying, writing, installing. backup_restore and factory_restore: verifying, stopping, restoring, starting.
+             * @description Current step, a translation key. app_install, app_upgrade, apps_upgrade: installing. app_remove: removing. apps_refresh: updating_lists. radio_flash: downloading, stopping, preparing, flashing, writing, starting; a succeeded radio_flash ends with left_stopped when the app that used the radio stays stopped (POST /radios/{index}/flash). radio_reset: stopping, resetting, starting. os_update: preparing, downloading, verifying, writing, installing. backup_restore and factory_restore: verifying, stopping, restoring, starting.
              * @enum {string|null}
              */
-            step?: null | "installing" | "removing" | "updating_lists" | "downloading" | "stopping" | "preparing" | "flashing" | "writing" | "starting" | "left_stopped" | "verifying" | "restoring";
+            step?: null | "installing" | "removing" | "updating_lists" | "downloading" | "stopping" | "preparing" | "flashing" | "writing" | "starting" | "left_stopped" | "verifying" | "restoring" | "resetting";
             started_at: components["schemas"]["Timestamp"];
             finished_at?: components["schemas"]["Timestamp"] | null;
             error?: string | null;
@@ -4707,7 +5036,7 @@ export interface components {
             homepage?: string | null;
             size?: number | null;
             required_os?: string | null;
-            /** @description The running OS meets required_os; true when the OS does not say its version */
+            /** @description The running OS meets required_os, compared as opkg does; true when the OS does not say its version. Installing or upgrading one that is not answers 409 */
             compatible: boolean;
             /** @description Part of the hub itself; cannot be removed from the UI */
             system: boolean;
@@ -5076,7 +5405,10 @@ export interface components {
             ambient_light: boolean;
             buzzer: boolean;
             user_i2c: boolean;
-            /** @enum {string} */
+            /**
+             * @description Who uses the Bluetooth chip. hci: the proxy for Home Assistant, with the broker's own Bluetooth stack (the default). proxy: Linux (1.x's bluez), for apps on the hub; not meant for Home Assistant. off: nobody
+             * @enum {string}
+             */
             bluetooth_proxy_mode: "off" | "hci" | "proxy";
             /** @description ESPHome API encryption key (base64 */
             encryption_key: string;
@@ -5087,7 +5419,10 @@ export interface components {
             ambient_light?: boolean;
             buzzer?: boolean;
             user_i2c?: boolean;
-            /** @enum {string} */
+            /**
+             * @description Who uses the Bluetooth chip. hci: the proxy for Home Assistant, with the broker's own Bluetooth stack (the default). proxy: Linux (1.x's bluez), for apps on the hub; not meant for Home Assistant. off: nobody
+             * @enum {string}
+             */
             bluetooth_proxy_mode?: "off" | "hci" | "proxy";
             encryption_key?: string;
         };
@@ -5226,7 +5561,7 @@ export interface components {
             activity: {
                 at: components["schemas"]["Timestamp"];
                 /** @enum {string} */
-                kind: "sound" | "light" | "leds" | "ir_send" | "ir_received" | "button" | "find" | "signal";
+                kind: "sound" | "speaker" | "mic" | "light" | "leds" | "ir_send" | "ir_received" | "button" | "find" | "signal";
                 detail: string;
                 by: string;
                 result: string;
@@ -5245,9 +5580,45 @@ export interface components {
             /** @enum {string} */
             result: "playing" | "queued" | "dropped";
             position: number | null;
-            /** @enum {string|null} */
-            reason: "quiet" | "repeat" | "limit" | "full" | null;
+            /**
+             * @description `muted`: the speaker's own mute
+             * @enum {string|null}
+             */
+            reason: "quiet" | "muted" | "repeat" | "limit" | "full" | null;
             ms: number;
+        };
+        Audio: {
+            /** @description The hub has the socket and its system a driver for it */
+            available: boolean;
+            /** @description Every sound plays on the right output only and the left one gets silence; true on today's boards */
+            right_only: boolean;
+            playing: components["schemas"]["SoundJob"] | null;
+            queue: components["schemas"]["SoundJob"][];
+            mic: {
+                on: boolean;
+                /** @description When it goes off by itself */
+                until: string | null;
+                /** @description The highest peak of the last tenth of a second; 0 is the most the input takes */
+                level_db: number | null;
+                /** @description How much of the recording is made; null when none is being made */
+                recorded_ms: number | null;
+            };
+            /** @description Length of a recording */
+            record_ms: number;
+            recording: {
+                at: components["schemas"]["Timestamp"];
+                ms: number;
+            } | null;
+            /** @description Why the last sound did not play or the microphone did not open */
+            error: string | null;
+        };
+        EventSounds: {
+            update_done: boolean;
+            failed: boolean;
+            crashed: boolean;
+            backup_done: boolean;
+            started: boolean;
+            power: boolean;
         };
         /** @description A colour, brightness, effect or picture turns the light on unless `on` is given too. Effects are named the same whoever draws them (`effects` in Hardware lists them). */
         LightPatch: {
@@ -5274,6 +5645,12 @@ export interface components {
             preset: string | null;
             code: string | null;
             url: string | null;
+            /**
+             * @description Where `play_sound` plays; the speaker on the full-size SMHUB only
+             * @default buzzer
+             * @enum {string}
+             */
+            output: "buzzer" | "speaker" | "both";
         };
         ButtonSettings: {
             short: components["schemas"]["ButtonAction"];
@@ -5284,16 +5661,10 @@ export interface components {
         };
         HardwareSettings: {
             sounds: {
+                /** @description No event sounds, on the buzzer and on the speaker */
                 mute: boolean;
                 quiet: components["schemas"]["Window"];
-                events: {
-                    update_done: boolean;
-                    failed: boolean;
-                    crashed: boolean;
-                    backup_done: boolean;
-                    started: boolean;
-                    power: boolean;
-                };
+                events: components["schemas"]["EventSounds"];
                 melodies: {
                     name: string;
                     rtttl: string;
@@ -5312,6 +5683,16 @@ export interface components {
             button2: components["schemas"]["ButtonSettings"];
             ir: {
                 listen: boolean;
+            };
+            /** @description The 3.5 mm socket. Changing it on a model without one answers 503 */
+            audio: {
+                volume: number;
+                /** @description Nothing plays on the speaker */
+                mute: boolean;
+                /** @description The microphone's gain in dB */
+                mic_gain: number;
+                /** @description The hub events that sound on the speaker; `sounds.events` are the buzzer's */
+                events: components["schemas"]["EventSounds"];
             };
         };
         IrCode: {

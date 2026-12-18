@@ -30,6 +30,7 @@ pub async fn state(hub: &AppState, r: &str) -> Result<Value> {
         "operations" => Ok(json!({ "operations": hub.operations() })),
         "vpn" => vpn(hub).await,
         "hardware" => Ok(crate::hw::state_json(hub)),
+        "audio" => Ok(crate::hw::audio::state_json(hub)),
         "ir" => crate::hw::ir::state_json(hub).await,
         other => Err(Error::not_found(format!("resource {other}"))),
     }
@@ -97,6 +98,8 @@ pub async fn features(hub: &AppState) -> Value {
         "ambient_light": m.ambient_light,
         "buzzer": m.buzzer,
         "ir": m.ir,
+        // the socket, and the OS's driver for it: OS 1.0.2 and older have none
+        "audio": m.audio && hub.sys.sound_card(),
         "esphome": hub.sys.esphome_available(),
         "sdcard": hub.sys.is_mounted("/mnt/sdcard"),
         "sd_slot": m.sd_slot,
@@ -347,13 +350,11 @@ mod tests {
 
     /// A hub under a fresh temp directory whose `gpioget` is this shell script (`$R` is the root).
     fn hub_with_gpioget(tag: &str, gpioget: &str) -> Result<(std::path::PathBuf, AppState)> {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("smhub-features-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin)?;
-        std::fs::write(bin.join("gpioget"), format!("#!/bin/sh\nR={}\n{gpioget}\n", root.display()))?;
-        std::fs::set_permissions(bin.join("gpioget"), std::fs::Permissions::from_mode(0o755))?;
+        crate::testing::script(&bin.join("gpioget"), &format!("#!/bin/sh\nR={}\n{gpioget}\n", root.display()))?;
         let up = smhub_store::Upgrade { zigbee_adapter: "zstack", rtos_key: "" };
         let store = smhub_store::Store::open(&root.join("backend.db"), &root.join("smhubd.db"), &up)?;
         let sys = std::sync::Arc::new(smhub_sys::Sys::new(&root, Some(bin.as_path())));

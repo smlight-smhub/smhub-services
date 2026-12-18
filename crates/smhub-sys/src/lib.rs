@@ -3,6 +3,7 @@
 //! the daemon can run against a prepared directory in tests.
 
 pub mod appconfig;
+pub mod audio;
 pub mod backups;
 pub mod cmd;
 pub mod esphome;
@@ -27,6 +28,8 @@ pub mod stunnel;
 pub mod system;
 pub mod tailscale;
 pub mod terminal;
+#[cfg(all(test, unix))]
+mod testing;
 pub mod traffic;
 pub mod tz;
 pub mod updates;

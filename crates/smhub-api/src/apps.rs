@@ -365,6 +365,23 @@ fn web_link(s: &str) -> Option<String> {
     (host_ok && clean).then(|| s.to_owned())
 }
 
+/// Whether the OS is new enough for a package, ordered as opkg orders versions, because opkg has
+/// the last word (`Depends: smhub-os-base (>= 1.0.3)`): to it, the test version `1.0.3.dev3`
+/// comes after `1.0.3` and will do. An OS that does not say its version fits everything.
+fn fits_os(os_version: Option<&str>, p: &Package) -> bool {
+    match (os_version, p.required_os.as_deref()) {
+        (Some(v), Some(r)) => compare_versions(v, r) >= 0,
+        _ => true,
+    }
+}
+
+/// The OS version an app's newest version needs, when this hub's is older. opkg would answer
+/// "No packages installed or removed" and exit 0, which says nothing to anybody.
+pub fn needs_os(hub: &AppState, name: &str) -> Option<String> {
+    let p = hub.sys.package(name)?;
+    if fits_os(hub.sys.os_version().as_deref(), &p) { None } else { p.required_os }
+}
+
 fn summary(hub: &AppState, c: &Ctx, p: &Package) -> Value {
     let schema = if p.version.is_some() { hub.sys.package_schema(&p.package) } else { None };
     let row = c.rows.get(&p.package);
@@ -377,11 +394,7 @@ fn summary(hub: &AppState, c: &Ctx, p: &Package) -> Value {
         None
     };
     let update = p.version.as_deref().is_some_and(|v| compare_versions(&p.latest_version, v) > 0);
-    let older = |v: &str, r: &str| smhub_sys::updates::os_version_cmp(v, r) == std::cmp::Ordering::Less;
-    let compatible = match (c.os_version.as_deref(), p.required_os.as_deref()) {
-        (Some(v), Some(r)) => !older(v, r),
-        _ => true,
-    };
+    let compatible = fits_os(c.os_version.as_deref(), p);
     let icon = (p.version.is_some() && hub.sys.package_icon(&p.package, "icon").is_some()).then(|| format!("/api/v2/apps/{}/icon", p.package));
     json!({
         "name": p.package,
@@ -428,7 +441,8 @@ pub async fn list(hub: &AppState) -> Result<Value> {
             apps.push(summary(hub, &c, &p));
         }
     }
-    let updates = apps.iter().filter(|a| a["update_available"].as_bool() == Some(true)).count();
+    // an update that needs a newer OS is shown with its reason, but is none the user can install
+    let updates = apps.iter().filter(|a| a["update_available"].as_bool() == Some(true) && a["compatible"].as_bool() == Some(true)).count();
     Ok(json!({
         "apps": apps,
         "channel": hub.sys.app_channel(),
@@ -907,10 +921,12 @@ pub async fn reset(hub: &AppState, name: &str) -> Result<()> {
 }
 
 /// What an install or upgrade is expected to change: (package, installed version, offered
-/// version). `name` is the package of an install or upgrade; `None` means every update.
+/// version). `name` is the package of an install or upgrade; `None` means every update. A version
+/// this OS is too old for is not expected: opkg leaves the package as it is.
 pub fn offered(hub: &AppState, name: Option<&str>) -> Vec<(String, Option<String>, String)> {
     let mut out = Vec::new();
-    for p in hub.sys.packages() {
+    let os = hub.sys.os_version();
+    for p in hub.sys.packages().into_iter().filter(|p| fits_os(os.as_deref(), p)) {
         let wanted = match name {
             Some(n) => p.package == n,
             None => p.version.is_some(),
@@ -960,6 +976,32 @@ pub async fn after_change(hub: &AppState, name: Option<&str>) {
 mod tests {
     use super::*;
 
+    /// The firmware that needs OS 1.0.3 on an older hub: shown with its reason, not counted as
+    /// an update, and "update all" does not fail over it. Versions compare as in opkg.
+    #[tokio::test]
+    async fn an_update_for_a_newer_os_is_not_promised() -> Result<()> {
+        let (root, hub) = hub_with("needsos", &[("smhub-services", json!({})), ("zigbee2mqtt", json!({}))])?;
+        std::fs::create_dir_all(root.join("var/lib/opkg/lists"))?;
+        std::fs::create_dir_all(root.join("etc"))?;
+        std::fs::write(
+            root.join("var/lib/opkg/lists/smhub_core"),
+            "Package: smhub-services\nVersion: 2.2.0-1\nRequired-OS-Version: 1.0.3\n\nPackage: zigbee2mqtt\nVersion: 2.0.0-1\nRequired-OS-Version: 1.0.0\n",
+        )?;
+        for (os, fits) in [("1.0.2", false), ("1.0.3.dev3", true), ("1.0.3", true), ("1.0.4", true)] {
+            std::fs::write(root.join("etc/os-release"), format!("VERSION_ID={os}\n"))?;
+            let v = list(&hub).await?;
+            let app = v["apps"].as_array().and_then(|a| a.iter().find(|a| a["name"] == "smhub-services")).cloned().unwrap_or(Value::Null);
+            assert_eq!((app["update_available"].as_bool(), app["compatible"].as_bool()), (Some(true), Some(fits)), "{os}");
+            assert_eq!(v["updates"], json!(if fits { 2 } else { 1 }), "{os}");
+            assert_eq!(needs_os(&hub, "smhub-services"), (!fits).then(|| "1.0.3".to_owned()), "{os}");
+            let names: Vec<String> = offered(&hub, None).into_iter().map(|o| o.0).collect();
+            assert_eq!(names.contains(&"smhub-services".to_owned()), fits, "{os}");
+            assert!(names.contains(&"zigbee2mqtt".to_owned()), "{os}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
     #[test]
     fn read_only_reaches_the_form() {
         let schema = json!({ "config": {
@@ -1004,9 +1046,7 @@ mod tests {
 
     /// Write an executable shell script.
     fn script(path: &std::path::Path, text: &str) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, format!("#!/bin/sh\n{text}\n"))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        crate::testing::script(path, &format!("#!/bin/sh\n{text}\n"))?;
         Ok(())
     }
 

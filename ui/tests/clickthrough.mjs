@@ -420,6 +420,72 @@ const steps = {
     check('esphome: restart accepted', true);
   },
 
+  // Makes sounds on the 3.5 mm socket and turns the microphone on for some seconds.
+  async audio() {
+    const before = (await api.get('/settings/hardware')).audio;
+    const events = (await api.get('/settings/hardware')).sounds.events;
+    if (!(await api.get('/audio')).available) {
+      await open('/peripherals');
+      check('audio: without the socket or its driver the page is not listed', (await page.getByRole('link', { name: /^Audio/ }).count()) === 0 && (await page.getByRole('link', { name: /^Lights/ }).count()) > 0);
+      await open('/peripherals/audio');
+      check('audio: its address says that this hub does not have it', /does not have this/.test(await page.locator('main').innerText()));
+      return;
+    }
+    await open('/peripherals/audio');
+    const speaker = page.locator('#speaker');
+    const mic = page.locator('#microphone');
+    const settings = async () => (await api.get('/settings/hardware')).audio;
+    await speaker.getByLabel('Volume').fill('30');
+    await page.waitForTimeout(800);
+    check('audio: volume saved', (await settings()).volume === 30);
+    await speaker.getByRole('button', { name: 'Test sound' }).click();
+    check('audio: the test sound plays', await speaker.getByText(/Playing Chime/).waitFor({ timeout: 8000 }).then(() => true, () => false));
+    check('audio: one test sound, no sides', (await speaker.getByRole('button', { name: /^(Left|Right|Both)/ }).count()) === 0);
+    const rightOnly = (await api.get('/audio')).right_only;
+    check('audio: the hint follows the wiring', (await page.getByText(/from the right side only/).count()) === (rightOnly ? 1 : 0));
+    await speaker.getByRole('button', { name: 'Stop', exact: true }).click();
+    check('audio: stop', await speaker.getByText('Nothing is playing').waitFor({ timeout: 3000 }).then(() => true, () => false));
+    await page.waitForTimeout(1000);
+    check('audio: it stays stopped', await speaker.getByText('Nothing is playing').isVisible());
+    await speaker.getByRole('switch', { name: /^Mute/ }).click();
+    await page.waitForTimeout(800);
+    await speaker.getByRole('button', { name: 'Test sound' }).click();
+    check('audio: muted, nothing plays', await toastSeen(/the speaker is muted/));
+    await speaker.getByRole('switch', { name: /^Mute/ }).click();
+    await page.waitForTimeout(800);
+    check('audio: mute off again', (await settings()).mute === false);
+    const failed = page.locator('#events').getByRole('combobox', { name: /^Something failed/ });
+    await failed.selectOption({ label: 'Buzzer and speaker' });
+    await page.waitForTimeout(800);
+    let s = await api.get('/settings/hardware');
+    check('audio: an event on both', s.sounds.events.failed && s.audio.events.failed);
+    await failed.selectOption({ label: 'Speaker' });
+    await page.waitForTimeout(800);
+    s = await api.get('/settings/hardware');
+    check('audio: an event on the speaker only', !s.sounds.events.failed && s.audio.events.failed);
+    await mic.getByLabel('Microphone gain').fill('20');
+    await page.waitForTimeout(1200);
+    check('audio: gain saved', (await settings()).mic_gain === 20);
+    await mic.getByRole('button', { name: 'Show the level' }).click();
+    check('audio: the level shows', await mic.getByRole('meter').waitFor({ timeout: 8000 }).then(() => true, () => false));
+    await mic.getByRole('button', { name: /^Record/ }).click();
+    check('audio: a recording is made', await mic.getByRole('button', { name: 'Play it' }).waitFor({ timeout: 12000 }).then(() => true, () => false));
+    await mic.getByRole('button', { name: 'Play it' }).click();
+    check('audio: the recording plays', await speaker.getByText(/Playing Test recording/).waitFor({ timeout: 5000 }).then(() => true, () => false));
+    await shot('audio');
+    await mic.getByRole('button', { name: 'Delete the recording' }).click();
+    await mic.getByRole('button', { name: 'Play it' }).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+    check('audio: the recording is gone', (await api.get('/audio')).recording === null);
+    // the microphone is still on from "Show the level": leaving the page turns it off
+    if (!(await api.get('/audio')).mic.on) await mic.getByRole('button', { name: 'Show the level' }).click();
+    await page.waitForTimeout(800);
+    await page.getByRole('link', { name: 'Peripherals' }).first().click();
+    await page.waitForTimeout(1500);
+    check('audio: leaving the page turns the microphone off', (await api.get('/audio')).mic.on === false);
+    await api.patch('/settings/hardware', { audio: before, sounds: { events } });
+    check('audio: settings put back', JSON.stringify(await settings()) === JSON.stringify(before));
+  },
+
   async usb() {
     await open('/peripherals/usb');
     // USB, SSH, the serial bridge and the tools are on the advanced level
@@ -767,15 +833,16 @@ const steps = {
 
   async systemPage() {
     await open('/settings/system');
-    await page.getByRole('button', { name: 'Power off' }).click();
+    await page.getByRole('button', { name: 'Restart the hub' }).click();
     const dlg = page.getByRole('dialog');
     await dlg.waitFor();
-    await shot('poweroff-confirm');
-    check('system: power off asks first', (await dlg.innerText()).length > 20);
+    await shot('restart-confirm');
+    check('system: restart asks first', (await dlg.innerText()).length > 20);
     await dlg.getByRole('button', { name: 'Cancel' }).click();
     await page.waitForTimeout(1000);
     const up = await page.request.get(`${hub}/api/v2/health`).then((r) => r.ok(), () => false);
-    check('system: cancel keeps the hub on', up);
+    check('system: cancel keeps the hub running', up);
+    check('system: no power off, the hub cannot switch itself off', (await page.getByRole('button', { name: /power off/i }).count()) === 0);
   },
 
   async restartHub() {

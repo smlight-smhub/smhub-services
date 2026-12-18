@@ -97,6 +97,12 @@ export function percent(value: number, digits = 0): string {
 
 const BYTE_UNITS = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte', 'petabyte'] as const;
 
+/** A sound level or a gain in decibels, e.g. "−23 dB"; `signed` shows a plus too ("+24 dB"). */
+export function decibels(value: number, signed = false): string {
+  if (!Number.isFinite(value)) return '–';
+  return `${nf({ maximumFractionDigits: 0, signDisplay: signed ? 'exceptZero' : 'negative' }).format(value)}\u00a0dB`;
+}
+
 /** A data size in bytes, in SI units (1 kB = 1000 B), as the API's sizes are canonical bytes (D8). */
 export function bytes(value: number | null | undefined, digits?: number): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '–';

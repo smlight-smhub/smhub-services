@@ -2,78 +2,27 @@
 //! (docs/peripherals.md, "One place for every caller"). ESPHome plays the RTTTL text itself; on
 //! the Linux side the daemon plays the notes on the PWM output.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use serde::Serialize;
 use serde_json::{Value, json};
-use smhub_model::time::{now_unix, rfc3339};
 use smhub_model::{Error, Result};
 
+use super::queue::{Cut, Player};
+pub use super::queue::{Outcome, Prio};
 use super::{Inner, Owner, esp, note};
 use crate::state::{AppState, lock};
 
-/// Sounds waiting.
-pub const QUEUE: usize = 16;
-/// The same sound is not repeated sooner.
-const SAME_GAP: Duration = Duration::from_secs(1);
-/// At most this much sound per minute.
-const BUDGET_MS: u32 = 60_000;
-/// A hub event sound waits at most this long for its turn.
-const EVENT_WAIT: Duration = Duration::from_secs(10);
 /// A single short rest: replaces whatever ESPHome plays, which stops it.
 const SILENT: &str = "stop:d=32,o=5,b=900:p";
 /// The Linux player's duty cycle (loudness).
 const DUTY: u32 = 50;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Prio {
-    /// Feedback clicks.
-    Click,
-    /// Hub event sounds.
-    Event,
-    /// Sounds a person started (the page, Home Assistant, a button).
-    Person,
-    /// Find my hub.
-    Alarm,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Job {
-    pub id: u64,
-    pub label: String,
-    #[serde(skip)]
-    pub rtttl: String,
-    pub ms: u32,
-    pub prio: Prio,
-    pub by: String,
-    #[serde(skip)]
-    queued: Instant,
-    pub started: Option<String>,
-}
-
 #[derive(Debug, Default)]
 pub struct Buzzer {
     pub owner: Owner,
-    pub playing: Option<Job>,
-    pub queue: VecDeque<Job>,
-    recent: VecDeque<(Instant, String, u32)>,
-    next_id: u64,
-    interrupt: bool,
-    stop_now: bool,
-}
-
-/// What happened to a request.
-#[derive(Debug, Clone, Serialize)]
-pub struct Outcome {
-    /// `playing`, `queued` or `dropped`
-    pub result: &'static str,
-    pub position: Option<usize>,
-    /// For `dropped`: `quiet`, `repeat`, `limit` or `full`.
-    pub reason: Option<&'static str>,
-    pub ms: u32,
+    /// What plays and waits, as RTTTL text.
+    pub player: Player<String>,
 }
 
 pub(crate) fn json(st: &Inner, present: bool) -> Value {
@@ -81,8 +30,8 @@ pub(crate) fn json(st: &Inner, present: bool) -> Value {
     json!({
         "available": present && matches!(b.owner, Owner::Esphome | Owner::Linux),
         "owner": b.owner,
-        "playing": b.playing,
-        "queue": b.queue,
+        "playing": b.player.now(),
+        "queue": b.player.queue,
         "can_stop": matches!(b.owner, Owner::Esphome | Owner::Linux),
     })
 }
@@ -96,45 +45,9 @@ pub async fn request(hub: &AppState, label: &str, rtttl: &str, prio: Prio, by: &
         return Err(Error::Unavailable("the buzzer is not available on this hub now".into()));
     }
     if prio <= Prio::Event && super::events_quiet(hub).await {
-        return Ok(Outcome { result: "dropped", position: None, reason: Some("quiet"), ms });
+        return Ok(Outcome::dropped("quiet", ms));
     }
-    let outcome = {
-        let mut st = lock(&hub.hw.st);
-        let b = &mut st.buzzer;
-        let now = Instant::now();
-        b.recent.retain(|(t, _, _)| now.duration_since(*t) < Duration::from_secs(60));
-        let used: u32 = b.recent.iter().map(|(_, _, m)| *m).sum();
-        if b.recent.iter().any(|(t, l, _)| l == label && now.duration_since(*t) < SAME_GAP) {
-            Outcome { result: "dropped", position: None, reason: Some("repeat"), ms }
-        } else if used.saturating_add(ms) > BUDGET_MS && prio < Prio::Alarm {
-            Outcome { result: "dropped", position: None, reason: Some("limit"), ms }
-        } else {
-            b.next_id += 1;
-            let job = Job { id: b.next_id, label: label.to_owned(), rtttl: rtttl.trim().to_owned(), ms, prio, by: by.to_owned(), queued: now, started: None };
-            let busy = b.playing.as_ref().map(|p| p.prio);
-            let out = match busy {
-                None => {
-                    b.queue.push_front(job);
-                    Outcome { result: "playing", position: None, reason: None, ms }
-                }
-                Some(p) if p < prio => {
-                    b.interrupt = true;
-                    b.queue.push_front(job);
-                    Outcome { result: "playing", position: None, reason: None, ms }
-                }
-                Some(_) if b.queue.len() >= QUEUE => Outcome { result: "dropped", position: None, reason: Some("full"), ms },
-                Some(_) => {
-                    let at = b.queue.iter().position(|j| j.prio < prio).unwrap_or(b.queue.len());
-                    b.queue.insert(at, job);
-                    Outcome { result: "queued", position: Some(at + 1), reason: None, ms }
-                }
-            };
-            if out.result != "dropped" {
-                b.recent.push_back((now, label.to_owned(), ms));
-            }
-            out
-        }
-    };
+    let outcome = lock(&hub.hw.st).buzzer.player.offer(label, rtttl.trim().to_owned(), ms, prio, by);
     hub.hw.buzzer_wake.notify_one();
     if prio > Prio::Click {
         note(hub, "sound", label, by, outcome.reason.unwrap_or(outcome.result));
@@ -144,15 +57,7 @@ pub async fn request(hub: &AppState, label: &str, rtttl: &str, prio: Prio, by: &
 
 /// Stop the sound that plays; with `clear`, also what waits.
 pub async fn stop(hub: &AppState, clear: bool) {
-    {
-        let mut st = lock(&hub.hw.st);
-        if clear {
-            st.buzzer.queue.clear();
-        }
-        if st.buzzer.playing.is_some() {
-            st.buzzer.stop_now = true;
-        }
-    }
+    lock(&hub.hw.st).buzzer.player.stop(clear);
     hub.hw.buzzer_wake.notify_one();
     hub.publish_later(&["hardware"]);
 }
@@ -217,61 +122,36 @@ pub fn start(hub: &AppState) {
         loop {
             let job = {
                 let mut st = lock(&h.hw.st);
-                let b = &mut st.buzzer;
-                let mut next = None;
-                while let Some(j) = b.queue.pop_front() {
-                    if j.prio <= Prio::Event && j.queued.elapsed() > EVENT_WAIT {
-                        continue;
-                    }
-                    next = Some(j);
-                    break;
-                }
-                if let Some(j) = next.as_mut() {
-                    j.started = Some(rfc3339(now_unix()));
-                    b.playing = Some(j.clone());
-                    b.interrupt = false;
-                    b.stop_now = false;
-                }
-                next.map(|j| (j, b.owner))
+                let owner = st.buzzer.owner;
+                st.buzzer.player.take().map(|j| (j, owner))
             };
             let Some((job, owner)) = job else {
                 h.hw.buzzer_wake.notified().await;
                 continue;
             };
             h.publish("hardware").await;
-            let player = begin(&h, owner, &job.rtttl).await;
+            let player = begin(&h, owner, &job.what).await;
             let deadline = tokio::time::Instant::now() + Duration::from_millis(u64::from(job.ms) + 150);
-            let mut cut = false;
-            loop {
+            let cut = loop {
                 tokio::select! {
-                    () = tokio::time::sleep_until(deadline) => break,
+                    () = tokio::time::sleep_until(deadline) => break None,
                     () = h.hw.buzzer_wake.notified() => {
-                        let (interrupt, stop_now) = {
-                            let st = lock(&h.hw.st);
-                            (st.buzzer.interrupt, st.buzzer.stop_now)
-                        };
-                        if interrupt || stop_now {
-                            cut = true;
-                            break;
+                        let cut = lock(&h.hw.st).buzzer.player.cut();
+                        if cut.is_some() {
+                            break cut;
                         }
                     }
                 }
-            }
-            if cut {
-                let stop_only = lock(&h.hw.st).buzzer.stop_now;
+            };
+            if let Some(cut) = cut {
                 // an interruption plays the next sound at once, which replaces this one on ESPHome
-                if stop_only || owner == Owner::Linux {
+                if cut == Cut::Stop || owner == Owner::Linux {
                     halt(&h, owner, player).await;
                 } else if let Some(p) = player {
                     p.abort();
                 }
             }
-            {
-                let mut st = lock(&h.hw.st);
-                st.buzzer.playing = None;
-                st.buzzer.interrupt = false;
-                st.buzzer.stop_now = false;
-            }
+            lock(&h.hw.st).buzzer.player.ended();
             h.publish("hardware").await;
         }
     });

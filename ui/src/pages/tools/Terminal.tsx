@@ -58,7 +58,7 @@ export default function Terminal() {
     ws.onmessage = (e) => term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer));
     ws.onclose = () => {
       setState('closed');
-      term.write(`\r\n\x1b[2m${t('terminal.closed')}\x1b[0m\r\n`);
+      term.write(`\r\n${t('terminal.closed')}\r\n`);
     };
     const input = term.onData((d) => ws.readyState === WebSocket.OPEN && ws.send(enc.encode(d)));
     const ro = new ResizeObserver(() => resize());

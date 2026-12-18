@@ -175,7 +175,7 @@ named, and why the package version of `2.0.0-beta.1` is `2.0.0~beta.1-1`, is in
 [docs/architecture.md](docs/architecture.md#version-numbers).
 
 ```bash
-gh release create v2.1.1 out/smhub-services_2.1.1-1_riscv64.ipk out/smhub-ui_2.1.1-1_all.ipk
+gh release create v2.2.0 out/smhub-services_2.2.0-1_riscv64.ipk out/smhub-ui_2.2.0-1_all.ipk
 ```
 
 ## Repository layout

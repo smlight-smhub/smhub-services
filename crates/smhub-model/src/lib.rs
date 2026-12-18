@@ -3,6 +3,7 @@
 
 pub mod error;
 pub mod hardware;
+pub mod pcm;
 pub mod rtttl;
 pub mod time;
 
