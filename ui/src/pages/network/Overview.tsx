@@ -1,10 +1,10 @@
 // Network overview: internet, the hub's address, each kind of connection.
 import { Link } from 'wouter-preact';
 import type { LucideIcon } from 'lucide-preact';
-import { Cable, ChevronRight, Globe, Network as NetworkIcon, Shield, Smartphone, Usb, Wifi } from 'lucide-preact';
-import type { Interface } from '../../api/types';
+import { ArrowDown, ArrowUp, Cable, ChevronRight, Globe, Network as NetworkIcon, Shield, Smartphone, Usb, Wifi } from 'lucide-preact';
+import type { Interface, Metrics } from '../../api/types';
 import { t } from '../../text/i18n';
-import { mbps } from '../../text/format';
+import { bytes, mbps, rate } from '../../text/format';
 import { advanced } from '../../state/prefs';
 import { useLive } from '../../state/store';
 import { features } from '../../state/system';
@@ -25,12 +25,46 @@ export function IfaceStatus({ state }: { state: Interface['state'] }) {
   return <Status tone={ifaceTone(state)}>{t(`net.state.${state}`)}</Status>;
 }
 
-export function ifaceFacts(i: Interface, adv: boolean): [string, preact.ComponentChildren][] {
+export type Traffic = Metrics['traffic'][number];
+
+/** The interface's entry in `metrics.traffic`, or null. */
+export function trafficOf(m: Metrics | undefined, name: string): Traffic | null {
+  return m?.traffic?.find((x) => x.name === name) ?? null;
+}
+
+/** Current download and upload rates, each after its arrow; the arrows are named for screen readers. */
+export function Rates({ traffic: x, size = 14 }: { traffic: Traffic; size?: number }) {
+  return (
+    <span class={c.inline}>
+      <span class={c.inline}>
+        <ArrowDown size={size} aria-hidden="true" />
+        <span class="visually-hidden">{t('net.received')}</span>
+        <span class="num">{rate(x.rx_rate)}</span>
+      </span>
+      <span class={c.inline}>
+        <ArrowUp size={size} aria-hidden="true" />
+        <span class="visually-hidden">{t('net.sent')}</span>
+        <span class="num">{rate(x.tx_rate)}</span>
+      </span>
+    </span>
+  );
+}
+
+function speedText(i: Interface): string | null {
+  if (!i.speed_mbps) return null;
+  const speed = mbps(i.speed_mbps);
+  return i.duplex === 'full' ? t('net.speedFull', { speed }) : i.duplex === 'half' ? t('net.speedHalf', { speed }) : speed;
+}
+
+export function ifaceFacts(i: Interface, adv: boolean, traffic: Traffic | null): [string, preact.ComponentChildren][] {
+  const rates = traffic && (traffic.rx_rate !== null || traffic.tx_rate !== null);
   return [
     [t('net.address'), i.addresses.length ? <span class="mono">{(adv ? i.addresses : i.addresses.filter((a) => !a.startsWith('fe80')).map((a) => a.split('/')[0])).join(', ')}</span> : null],
     [t('net.gateway'), i.gateway && <span class="mono">{i.gateway}</span>],
     [t('net.dns'), i.dns?.length ? <span class="mono">{i.dns.join(', ')}</span> : null],
-    [t('net.speed'), i.speed_mbps ? mbps(i.speed_mbps) : null],
+    [t('net.speed'), speedText(i)],
+    [t('net.traffic'), rates ? <Rates traffic={traffic} /> : null],
+    [t('net.totals'), adv && traffic ? t('net.totalsValue', { received: bytes(traffic.rx_bytes), sent: bytes(traffic.tx_bytes) }) : null],
     [t('net.mac'), adv && i.mac && <span class="mono">{i.mac}</span>],
   ];
 }
@@ -52,6 +86,7 @@ function LinkTile({ href, icon: I, title, children }: { href: string; icon: Luci
 
 export default function Overview() {
   const n = useLive('network');
+  const m = useLive('metrics');
   const wifi = useLive('wifi');
   const vpn = useLive('vpn');
   const f = features.value;
@@ -97,7 +132,7 @@ export default function Overview() {
               .filter((i) => adv || i.state === 'connected')
               .map((i) => (
                 <Card key={i.name} title={i.connection && i.connection !== i.name ? `${i.connection} (${i.name})` : i.name} icon={KIND_ICON[i.kind]} action={<IfaceStatus state={i.state} />} headingLevel={3}>
-                  <Facts items={ifaceFacts(i, adv)} />
+                  <Facts items={ifaceFacts(i, adv, trafficOf(m, i.name))} />
                 </Card>
               ))}
           </div>

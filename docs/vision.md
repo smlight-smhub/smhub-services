@@ -158,7 +158,7 @@ Essential, OS 1.0.2).
 
 | What | Target | 1.x (Python) | smhubd 2.0 |
 |---|---|---|---|
-| Process start to "API ready" | 1 s or less | over 70 s at boot | 0.17–0.50 s; about 4 s into boot |
+| Process start to "API ready" | 1 s or less | over 70 s at boot | 0.17–0.50 s; 35 s after the kernel starts |
 | Private memory, idle, UI closed | 8 MiB or less | 84–108 MiB | RSS 6.8 MiB, of which 1.2 MiB anonymous (the hub's kernel has no `smaps`; the rest is the binary's own pages) |
 | Private memory, one UI session open | 12 MiB or less | — | RSS 5.4 MiB, 1.5 MiB anonymous |
 | Threads when idle | 4 or fewer | 12 | 2 |

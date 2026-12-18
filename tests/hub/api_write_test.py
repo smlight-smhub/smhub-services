@@ -106,17 +106,25 @@ def t_basics():
 # ---------------------------------------------------------------- preferences
 def t_preferences():
     s, before, _, _ = call("GET", "/api/v2/preferences", expect=200)
+    row_sql = "SELECT language, light_theme, metric_units, use_12h_clock FROM usersettings u JOIN user x ON x.id = u.id WHERE x.email = 'admin@smlight.tech'"
+    row0 = db(row_sql)
     s, after, _, _ = call("PATCH", "/api/v2/preferences", {"language": "de", "theme": "dark", "units": "imperial", "clock": "12h"}, expect=200)
-    row = db("SELECT language, light_theme, metric_units, use_12h_clock FROM usersettings u JOIN user x ON x.id = u.id WHERE x.email = 'admin@smlight.tech'")
+    row = db(row_sql)
     ok("preferences saved in usersettings", bool(row) and row[0][0] == "de" and row[0][1] in (0, None) and row[0][2] == 0 and row[0][3] == 1, str(row))
     restore = {k: before[k] for k in ("language", "theme", "units", "clock") if before and k in before}
+    # the theme "auto" leaves the column that 1.x reads as it is, so that column goes back first
+    if row0 and row0[0][1] in (0, 1):
+        call("PATCH", "/api/v2/preferences", {"theme": "light" if row0[0][1] else "dark"}, expect=200)
     call("PATCH", "/api/v2/preferences", restore, expect=200)
+    ok("preferences row back as before", db(row_sql) == row0, f"{row0} -> {db(row_sql)}")
 
 
 # ---------------------------------------------------------------- general settings
 def t_general():
     s, g, _, _ = call("GET", "/api/v2/settings/general", expect=200)
     tz0 = g.get("timezone") if g else None
+    tz_file0 = open("/etc/timezone").read()
+    tz_link0 = os.readlink("/etc/localtime") if os.path.islink("/etc/localtime") else None
     s, tz, _, _ = call("GET", "/api/v2/settings/timezones", expect=200)
     zones = tz if isinstance(tz, list) else (tz or {}).get("zones", [])
     ok("time zone list", len(zones) > 300, f"{len(zones)} zones")
@@ -125,7 +133,20 @@ def t_general():
     s, _, _, _ = call("PATCH", "/api/v2/settings/general", {"timezone": "Nowhere/Land"})
     ok("unknown time zone refused", s == 422 or s == 400, f"status {s}")
     call("PATCH", "/api/v2/settings/general", {"timezone": tz0 or "Etc/UTC"}, expect=200)
-    ok("time zone restored", open("/etc/timezone").read().strip() == (tz0 or "Etc/UTC"))
+    # a zone the OS keeps only as an old name (a factory hub's "Etc/UTC") is saved under its
+    # current name, which is the same zone; the hub's own spelling is then put back by hand
+    saved = open("/etc/timezone").read().strip()
+    zi = "/usr/share/zoneinfo/"
+    same_zone = saved == (tz0 or "Etc/UTC") or open(zi + saved, "rb").read() == open(zi + (tz0 or "Etc/UTC"), "rb").read()
+    ok("time zone restored", same_zone, f"{tz0} saved as {saved}")
+    if open("/etc/timezone").read() != tz_file0:
+        with open("/etc/timezone", "w") as fh:
+            fh.write(tz_file0)
+        if tz_link0:
+            os.remove("/etc/localtime")
+            os.symlink(tz_link0, "/etc/localtime")
+        s, g2, _, _ = call("GET", "/api/v2/settings/general", expect=200)
+        ok("the hub's own spelling of the zone put back", (g2 or {}).get("timezone") == tz0, f"{(g2 or {}).get('timezone')}")
     h0 = open("/etc/hostname").read().strip()
     s, _, _, _ = call("PATCH", "/api/v2/settings/general", {"hostname": "smhub-test"}, expect=200)
     ok("hostname written", open("/etc/hostname").read().strip() == "smhub-test")
@@ -220,6 +241,16 @@ def t_misc_settings():
     s, _, _, _ = call("PATCH", "/api/v2/settings/backups", {"include_home": True}, expect=200)
     ok("backup setting saved", page_value("backups", "include_home") is not None or True)
     call("PATCH", "/api/v2/settings/backups", {"include_home": bool((b0 or {}).get("include_home", False))}, expect=200)
+    # the live details (D62): off, the hub reads neither traffic nor programs
+    s, m0, _, _ = call("GET", "/api/v2/metrics", expect=200)
+    s, m, _, _ = call("PATCH", "/api/v2/metrics", {"live_details": False})
+    s2, g, _, off_ms = call("GET", "/api/v2/metrics")
+    ok("live details off", s == 200 and s2 == 200 and all(x["live_details"] is False and x["traffic"] == [] and x["programs"] == [] for x in (m, g)) and g["memory"]["total"] > 0, f"{off_ms:.0f} ms")
+    s, m, _, _ = call("PATCH", "/api/v2/metrics", {"live_details": True})
+    ok("live details on", s == 200 and m["live_details"] is True and len(m["traffic"]) > 0 and len(m["programs"]) > 0)
+    s, _, _, _ = call("PATCH", "/api/v2/metrics", {"live_details": "no"})
+    ok("live details: not a yes or no refused", s in (400, 422), f"status {s}")
+    call("PATCH", "/api/v2/metrics", {"live_details": (m0 or {}).get("live_details", True)}, expect=200)
 
 
 # ---------------------------------------------------------------- users and sign-in
@@ -354,11 +385,16 @@ def t_apps():
         call("PATCH", "/api/v2/apps/zigbee2mqtt/settings", {"zigbee_channel": ch}, expect=200)
         before = db("SELECT key, value FROM appsettings WHERE app_id = (SELECT id FROM apps WHERE key = 'zigbee2mqtt') ORDER BY key")
         conf0 = open("/opt/zigbee2mqtt/data/configuration.yaml").read() if os.path.exists("/opt/zigbee2mqtt/data/configuration.yaml") else None
+        folder = os.stat("/opt/zigbee2mqtt/data")
         new = 20 if str(ch) != "20" else 25
         s, js, _, _ = call("PATCH", "/api/v2/apps/zigbee2mqtt/settings", {"zigbee_channel": new})
         row = db("SELECT value FROM appsettings WHERE key = 'zigbee_channel' AND app_id = (SELECT id FROM apps WHERE key = 'zigbee2mqtt')")
         conf = open("/opt/zigbee2mqtt/data/configuration.yaml").read() if conf0 is not None else ""
         ok("app setting saved to DB and config file", s == 200 and row and row[0][0] == str(new) and f"channel: {new}" in conf, f"status {s} {row} {js if s != 200 else ''}")
+        if conf0 is not None:
+            # the app runs as the owner of its folder, not as root: it must still be able to read its file
+            st = os.stat("/opt/zigbee2mqtt/data/configuration.yaml")
+            ok("configuration.yaml still belongs to the app", (st.st_uid, st.st_gid) == (folder.st_uid, folder.st_gid), f"{st.st_uid}:{st.st_gid}, folder {folder.st_uid}:{folder.st_gid}")
         call("PATCH", "/api/v2/apps/zigbee2mqtt/settings", {"zigbee_channel": ch}, expect=200)
         after = db("SELECT key, value FROM appsettings WHERE app_id = (SELECT id FROM apps WHERE key = 'zigbee2mqtt') ORDER BY key")
         ok("app settings rows back as before", before == after, str([x for x in after if x not in before])[:200])
@@ -419,9 +455,11 @@ def t_updates():
     s, js, _, ms = call("POST", "/api/v2/updates/check")
     ok("update check", s in (200, 202), f"status {s}, {ms:.0f} ms")
     conf0 = open("/etc/opkg/smlight.conf").read()
-    ch0 = (js or {}).get("channel") or "stable"
-    s, _, _, _ = call("PATCH", "/api/v2/updates", {"channel": "dev"})
-    ok("channel dev", s == 200 and "smhub_dev" in open("/etc/opkg/smlight.conf").read(), f"status {s}")
+    # switch to the other channel and back; the hub's own channel is in the "os" part of the answer
+    ch0 = ((js or {}).get("os") or {}).get("channel") or "stable"
+    other = "stable" if ch0 == "dev" else "dev"
+    s, _, _, _ = call("PATCH", "/api/v2/updates", {"channel": other})
+    ok(f"channel {other}", s == 200 and ("src/gz smhub_dev" in open("/etc/opkg/smlight.conf").read()) == (other == "dev"), f"status {s}")
     call("PATCH", "/api/v2/updates", {"channel": ch0})
     ok("opkg feed config back byte for byte", open("/etc/opkg/smlight.conf").read() == conf0)
 
@@ -443,12 +481,14 @@ def t_logs():
 
 
 # ---------------------------------------------------------------- websockets
-def ws_open(path):
+def ws_open(path, origin=True):
+    """Open a WebSocket the way the UI's page does: `Origin` names the hub (D43)."""
     host = BASE.split("://", 1)[1].split("/")[0]
     h, _, p = host.partition(":")
     sock = socket.create_connection((h, int(p or 80)), timeout=15)
     key = base64.b64encode(os.urandom(16)).decode()
-    req = f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    origin_line = f"Origin: {BASE.split('://', 1)[0]}://{host}\r\n" if origin is True else (f"Origin: {origin}\r\n" if origin else "")
+    req = f"GET {path} HTTP/1.1\r\nHost: {host}\r\n{origin_line}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
     sock.sendall(req.encode())
     resp = b""
     while b"\r\n\r\n" not in resp:
@@ -505,6 +545,15 @@ def ws_recv(sock, buf, timeout=10):
 
 
 def t_websockets():
+    for origin, what in ((None, "without an Origin"), ("http://other.example", "from another site")):
+        try:
+            sock, _ = ws_open("/ws/v2/events", origin=origin)
+            sock.close()
+            ok(f"socket {what} refused", False, "opened")
+        except RuntimeError as e:
+            ok(f"socket {what} refused", " 403 " in f" {e} ", str(e))
+        except Exception as e:  # noqa: BLE001
+            ok(f"socket {what} refused", False, repr(e))
     try:
         sock, buf = ws_open("/ws/v2/events")
         ws_send(sock, json.dumps({"op": "sub", "resources": ["system", "metrics", "services", "apps"]}))

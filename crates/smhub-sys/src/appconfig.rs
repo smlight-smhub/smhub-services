@@ -138,7 +138,8 @@ impl Sys {
                 } else {
                     serde_json::to_string_pretty(&tree)?
                 };
-                fsx::write_atomic(&path, text.as_bytes())
+                fsx::write_atomic(&path, text.as_bytes())?;
+                self.repair_config_owner(src).map(|_| ())
             }
             "flat" => {
                 let text = fsx::read_opt(&path)?.unwrap_or_default();
@@ -168,6 +169,27 @@ impl Sys {
             }
             other => Err(Error::NotSupported(format!("config provider {other}"))),
         }
+    }
+
+    /// An app's YAML or JSON settings file belongs to whoever owns its folder: the app runs as that
+    /// user. When root has the file in another user's folder (a file made here for the first time, or
+    /// one replaced by 2.0.3, which did not keep the owner), it is given back. Every other owner is
+    /// left as it is. Returns whether the owner changed.
+    pub fn repair_config_owner(&self, src: &Source) -> Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        if !matches!(src.provider.as_str(), "yaml" | "json") {
+            return Ok(false);
+        }
+        let path = self.p(&src.path);
+        // a link is left alone: its target is in a folder of its own
+        let Ok(file) = std::fs::symlink_metadata(&path) else { return Ok(false) };
+        let Some(folder) = path.parent().and_then(|d| std::fs::metadata(d).ok()) else { return Ok(false) };
+        if !file.is_file() || file.uid() != 0 || folder.uid() == 0 {
+            return Ok(false);
+        }
+        std::os::unix::fs::lchown(&path, Some(folder.uid()), Some(folder.gid()))
+            .map_err(|e| Error::internal(format!("owner of {}: {e}", path.display())))?;
+        Ok(true)
     }
 
     /// Read the current values of settings from one source file.
@@ -232,5 +254,51 @@ mod tests {
         assert!(y.starts_with("# header\n"));
         assert!(y.contains("channel: 15"));
         Ok(())
+    }
+
+    #[test]
+    fn an_apps_file_belongs_to_its_folders_owner() -> Result<()> {
+        use std::os::unix::fs::{MetadataExt, chown};
+        let io = |e: std::io::Error| Error::internal(e.to_string());
+        let root = std::env::temp_dir().join(format!("smhub-appconfig-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("opt/z2m/data");
+        std::fs::create_dir_all(&dir).map_err(io)?;
+        let file = dir.join("configuration.yaml");
+        if chown(&dir, Some(1000), Some(1000)).is_err() {
+            return std::fs::remove_dir_all(&root).map_err(io); // only root can give files away
+        }
+        let sys = Sys::new(&root, None);
+        let src = Source { name: "z2m".into(), provider: "yaml".into(), path: "/opt/z2m/data/configuration.yaml".into(), params: None };
+        let sets = [Setting { name: "channel".into(), path: "advanced.channel".into() }];
+        let owner = || std::fs::metadata(&file).map(|m| (m.uid(), m.gid())).map_err(io);
+        let save = |n: i64| sys.write_config(&src, &sets, &[("channel".into(), Value::from(n))]);
+
+        // no file yet: nothing to repair, and the first save makes one the app can write
+        assert!(!sys.repair_config_owner(&src)?);
+        save(11)?;
+        assert_eq!(owner()?, (1000, 1000));
+        // a later save keeps the app's file the app's
+        save(15)?;
+        assert_eq!(owner()?, (1000, 1000));
+        // what 2.0.3 left behind: root's file in the app's folder
+        chown(&file, Some(0), Some(0)).map_err(io)?;
+        assert!(sys.repair_config_owner(&src)?);
+        assert_eq!(owner()?, (1000, 1000));
+        assert!(!sys.repair_config_owner(&src)?);
+        // another user's file is nobody's mistake
+        chown(&file, Some(1002), Some(1002)).map_err(io)?;
+        assert!(!sys.repair_config_owner(&src)?);
+        save(20)?;
+        assert_eq!(owner()?, (1002, 1002));
+        // an app that runs as root, in root's folder
+        chown(&file, Some(0), Some(0)).map_err(io)?;
+        chown(&dir, Some(0), Some(0)).map_err(io)?;
+        assert!(!sys.repair_config_owner(&src)?);
+        // the OS's own line files are not touched
+        chown(&dir, Some(1000), Some(1000)).map_err(io)?;
+        assert!(!sys.repair_config_owner(&Source { provider: "flat".into(), ..src.clone() })?);
+        assert_eq!(owner()?, (0, 0));
+        std::fs::remove_dir_all(&root).map_err(io)
     }
 }

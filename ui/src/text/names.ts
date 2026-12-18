@@ -35,8 +35,30 @@ function word(w: string, first: boolean): string {
   return first ? w.charAt(0).toUpperCase() + w.slice(1) : w;
 }
 
-/** "zigbee2mqtt" → "Zigbee2mqtt", "smhub-broker" → "SMHUB Broker". */
+/** Product names of known packages, as their makers write them; never translated. */
+const APPS: Record<string, string> = {
+  zigbee2mqtt: 'Zigbee2MQTT',
+  nodered: 'Node-RED',
+  zwavejsui: 'Z-Wave JS UI',
+  openthread: 'OpenThread',
+  matterbridge: 'Matterbridge',
+  'matterbridge-z2m': 'Matterbridge Zigbee2MQTT',
+  tailscale: 'Tailscale',
+  picoclaw: 'PicoClaw',
+  'picoclaw-core': 'PicoClaw Gateway',
+  zeesm: 'zeesm',
+  mosquitto: 'Mosquitto',
+  'esphome-bin': 'ESPHome',
+  nodejs: 'Node.js',
+  python3: 'Python 3',
+  uv: 'uv',
+  gcc: 'GCC',
+};
+
+/** "zigbee2mqtt" → "Zigbee2MQTT"; an unknown package as words: "smhub-broker" → "SMHUB Broker". */
 export function appTitle(name: string): string {
+  const known = APPS[name];
+  if (known) return known;
   return name
     .split(/[-_]+/)
     .filter(Boolean)

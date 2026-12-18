@@ -95,6 +95,13 @@ impl Db {
         if n == 0 { Err(Error::not_found("account")) } else { Ok(()) }
     }
 
+    /// Mark an account active or inactive (`user.is_active`, 0 or 1 as the old backend stores it).
+    /// 1.x signs in and resolves sessions only for active accounts; its UI can disable one.
+    pub fn set_active(&self, id: &str, active: bool) -> Result<()> {
+        let n = self.main.execute("UPDATE user SET is_active = ?1 WHERE id = ?2", params![b(active), id]).map_err(sql_err)?;
+        if n == 0 { Err(Error::not_found("account")) } else { Ok(()) }
+    }
+
     /// Sign-in is being turned on: the factory account `email` (whose factory password is
     /// public) gets `hash`, and the hash it had is kept aside, once, so that `factory_back` can
     /// return it. Nothing happens when the hub has no such account.
@@ -193,6 +200,22 @@ mod tests {
         assert_eq!(db.user_by_id("u1")?.map(|u| u.hashed_password), Some("new".into()));
         db.delete_user("u1")?;
         assert!(db.user_by_email("admin@example.com")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_account_is_marked_inactive_and_active_again() -> smhub_model::Result<()> {
+        let mut db = memory()?;
+        db.create_user("u1", "owner@example.com", "$h", true)?;
+        let active = |db: &crate::Db| db.user_by_id("u1").map(|u| u.map(|u| u.is_active));
+        db.set_active("u1", false)?;
+        assert_eq!(active(&db)?, Some(false));
+        // stored as the old backend stores booleans
+        let raw: i64 = db.main.query_row("SELECT is_active FROM user WHERE id = 'u1'", [], |r| r.get(0)).map_err(crate::sql_err)?;
+        assert_eq!(raw, 0);
+        db.set_active("u1", true)?;
+        assert_eq!(active(&db)?, Some(true));
+        assert!(db.set_active("nobody", true).is_err());
         Ok(())
     }
 

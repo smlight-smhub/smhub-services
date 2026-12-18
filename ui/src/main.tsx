@@ -8,6 +8,7 @@ import { boot } from './state/session';
 import './state/metrics';
 import './state/operations';
 import './state/power';
+import './state/selfupdate';
 
 if (import.meta.env.DEV) void import('preact/debug');
 

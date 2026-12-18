@@ -20,6 +20,7 @@ import {
   LayoutGrid,
   Network as NetworkIcon,
   Radio,
+  RotateCw,
   TriangleExclamationPoint,
   Tv,
 } from 'lucide-preact';
@@ -29,9 +30,12 @@ import { appTitle } from '../../text/names';
 import { savePrefs, effectivePrefs, prefs } from '../../state/prefs';
 import { useLive } from '../../state/store';
 import { hubTime, system, useNow } from '../../state/system';
+import { setLiveDetails } from '../../state/metrics';
 import { runningOps, operationTitle } from '../../state/operations';
+import { restartHub } from '../../state/power';
 import { Button, IconButton } from '../../kit/Button';
 import { Card } from '../../kit/Card';
+import { SwitchPill } from '../../kit/Field';
 import { cx } from '../../kit/cx';
 import { useDocumentTitle, useHeadingFocus } from '../../kit/Page';
 import { AppsCard, NetworkCard, PerformanceCard, RadiosCard, RemoteCard, StorageCard, SystemCard } from './Cards';
@@ -78,6 +82,8 @@ interface Attention {
   tone: 'warn' | 'danger' | 'info';
   text: string;
   href: string;
+  /** Instead of the link: an action, such as restarting the hub. */
+  run?: () => void;
 }
 
 function useAttention(): Attention[] {
@@ -86,6 +92,8 @@ function useAttention(): Attention[] {
   const metrics = useLive('metrics');
   const network = useLive('network');
   const apps = useLive('apps');
+  const sys = system.value;
+  const now = hubTime(useNow('minute'));
   const out: Attention[] = [];
   for (const sv of services?.services ?? []) {
     if (sv.state !== 'crashed') continue;
@@ -93,10 +101,16 @@ function useAttention(): Attention[] {
     out.push({ tone: 'danger', text: t('hero.crashed', { name: appName(name) }), href: sv.app ? `/apps/${sv.app}` : '/tools/services' });
   }
   if (network && network.internet === false) out.push({ tone: 'warn', text: t('hero.noInternet'), href: '/network' });
+  const unexpected = sys?.boot?.last_unexpected_at;
+  if (unexpected && now - Date.parse(unexpected) < 86_400_000) {
+    out.push({ tone: 'warn', text: t('sys.restartedUnexpectedly', { time: time(unexpected) }), href: '/settings/system' });
+  }
   for (const st of metrics?.storage ?? []) {
     const used = st.total ? (st.used / st.total) * 100 : 0;
     if (used >= 90) out.push({ tone: used >= 97 ? 'danger' : 'warn', text: t(st.id === 'sdcard' ? 'hero.sdFull' : 'hero.storageFull', { percent: percent(used) }), href: '/settings/backups' });
   }
+  const pending = updates?.os.restart_pending;
+  if (pending) out.push({ tone: 'warn', text: t('updates.restartPending', { version: pending }), href: '/updates', run: () => void restartHub() });
   if (updates?.os.update_available) {
     const v = updates.os.releases.find((r) => r.newer)?.version;
     out.push({ tone: 'info', text: v ? t('hero.osUpdate', { version: v }) : t('hero.osUpdateAny'), href: '/updates' });
@@ -168,10 +182,17 @@ function Hero() {
           ))}
           {items.map((i, n) => (
             <li key={n}>
-              <Link href={i.href} class={cx(s.chip, s[`chip_${i.tone}`])}>
-                {i.tone === 'danger' ? <CircleX size={16} aria-hidden="true" /> : i.tone === 'warn' ? <TriangleExclamationPoint size={16} aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
-                {i.text}
-              </Link>
+              {i.run ? (
+                <button type="button" class={cx(s.chip, s[`chip_${i.tone}`])} onClick={i.run}>
+                  <RotateCw size={16} aria-hidden="true" />
+                  {i.text}
+                </button>
+              ) : (
+                <Link href={i.href} class={cx(s.chip, s[`chip_${i.tone}`])}>
+                  {i.tone === 'danger' ? <CircleX size={16} aria-hidden="true" /> : i.tone === 'warn' ? <TriangleExclamationPoint size={16} aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
+                  {i.text}
+                </Link>
+              )}
             </li>
           ))}
         </ul>
@@ -256,6 +277,32 @@ function CardFrame({
   );
 }
 
+/**
+ * The hub-wide "Live details" switch. Its pulse is the hub's own: it is drawn once for each
+ * reading that arrives, and lies flat while the details are off.
+ */
+function LiveDetails() {
+  const m = useLive('metrics');
+  if (!m) return null;
+  const on = m.live_details;
+  return (
+    <SwitchPill
+      label={t('live.title')}
+      hint={t('live.desc')}
+      checked={on}
+      onChange={(v) => void setLiveDetails(v)}
+      icon={
+        <svg class={s.pulse} viewBox="0 0 34 16" width="34" height="16" aria-hidden="true">
+          <path class={s.pulseLine} d={on ? PULSE : 'M1 8H33'} />
+          {on && <path key={m.uptime_s} class={s.pulseBeat} d={PULSE} pathLength={1} />}
+        </svg>
+      }
+    />
+  );
+}
+
+const PULSE = 'M1 8H10L13 2.5L18 13.5L21 8H33';
+
 export function Dashboard() {
   const sys = system.value;
   const p = prefs.value;
@@ -312,7 +359,7 @@ export function Dashboard() {
       <Hero />
       <div class={s.toolbar}>
         <h2 class="visually-hidden">{t('dash.cards')}</h2>
-        {arranging && <p class={s.arrangeHelp}>{t('dash.arrangeHelp')}</p>}
+        {arranging ? <p class={s.arrangeHelp}>{t('dash.arrangeHelp')}</p> : <LiveDetails />}
         <Button size="sm" variant={arranging ? 'primary' : 'ghost'} icon={LayoutGrid} onClick={() => setArranging(!arranging)} aria-pressed={arranging}>
           {arranging ? t('common.done') : t('dash.arrange')}
         </Button>

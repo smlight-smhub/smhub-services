@@ -35,6 +35,8 @@ pub struct Caller {
     pub user_id: String,
     pub username: String,
     pub admin: bool,
+    /// 1.x can mark an account inactive; an open hub may act as such an account (`open_user`).
+    pub active: bool,
     /// `password`, `open`, `local` or `token`.
     pub mode: &'static str,
     pub token_hash: Option<String>,
@@ -49,7 +51,7 @@ impl Caller {
     }
 
     pub fn user_json(&self) -> Value {
-        json!({ "id": self.user_id, "username": self.username, "admin": self.admin })
+        json!({ "id": self.user_id, "username": self.username, "admin": self.admin, "active": self.active })
     }
 
     pub fn session_json(&self) -> Value {
@@ -82,38 +84,55 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+/// Whether an `Origin` names the host the request was sent to (`Host`): the scheme and the
+/// default ports are stripped, letters compared without regard to case.
+fn origin_names_host(origin: &str, host: &str) -> bool {
+    let authority = origin.split_once("://").map_or(origin, |(_, a)| a).trim_end_matches('/');
+    let norm = |s: &str| s.trim_end_matches(":80").trim_end_matches(":443").to_ascii_lowercase();
+    !host.is_empty() && norm(authority) == norm(host)
+}
+
+fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
 /// A state-changing request from another site is refused: the `Origin` must name this host.
 fn origin_ok(req: &Request) -> bool {
     if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         return true;
     }
-    let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) else { return true };
-    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let authority = origin.split_once("://").map_or(origin, |(_, a)| a).trim_end_matches('/');
-    let strip = |s: &str| s.trim_end_matches(":80").trim_end_matches(":443").to_owned();
-    strip(authority) == strip(host) || host.is_empty()
+    let Some(origin) = header_str(req.headers(), header::ORIGIN) else { return true };
+    let host = header_str(req.headers(), header::HOST).unwrap_or("");
+    host.is_empty() || origin_names_host(origin, host)
+}
+
+/// A WebSocket: an address under `/ws/`, or any request asking for `Upgrade: websocket`.
+fn is_websocket(req: &Request) -> bool {
+    req.uri().path().starts_with("/ws/")
+        || req.headers().get_all(header::UPGRADE).iter().any(|v| v.to_str().is_ok_and(|s| s.to_ascii_lowercase().contains("websocket")))
+}
+
+/// Opening a WebSocket is a GET, and a browser opens one for any page it shows, with the
+/// hub's cookie and without asking the hub first. So the `Origin` must name this host (D43).
+/// Browsers always send it on a WebSocket; a request without one is accepted only from a
+/// program that sends an API token, or over the local socket, which no web page can reach.
+fn websocket_origin_ok(headers: &HeaderMap, bearer: bool, local: bool) -> bool {
+    match headers.get(header::ORIGIN) {
+        None => bearer || local,
+        Some(v) => v.to_str().is_ok_and(|origin| origin_names_host(origin, header_str(headers, header::HOST).unwrap_or(""))),
+    }
 }
 
 async fn user_row(hub: &AppState, id: String) -> Option<UserRow> {
     hub.store.run(move |db| db.user_by_id(&id)).await.ok().flatten()
 }
 
-/// The account an open hub acts as: the factory admin, else the first administrator.
+/// The account an open hub acts as (`open_user_of`), created when the hub has no administrator.
 pub async fn open_user(hub: &AppState) -> Option<UserRow> {
     if let Some(u) = lock(&hub.open_user).clone() {
         return Some(u);
     }
-    let u = hub
-        .store
-        .run(|db| {
-            if let Some(u) = db.user_by_email(FACTORY_ADMIN)? {
-                return Ok(Some(u));
-            }
-            Ok(db.users()?.into_iter().find(|u| u.is_superuser && u.is_active))
-        })
-        .await
-        .ok()
-        .flatten();
+    let u = hub.store.run(|db| Ok(open_user_of(db.users()?))).await.ok().flatten();
     // A database without any administrator (created here rather than from the package's seed)
     // gets the factory account, with a random password nobody knows: an open hub needs an
     // account to act as, and turning sign-in on sets a password.
@@ -140,8 +159,26 @@ pub async fn open_user(hub: &AppState) -> Option<UserRow> {
     u
 }
 
+/// Which account an open hub acts as: the factory account while it is active (1.1.1's UI can
+/// disable it), else the first active administrator, else the factory account all the same.
+fn open_user_of(users: Vec<UserRow>) -> Option<UserRow> {
+    let mut factory = None;
+    let mut admin = None;
+    for u in users {
+        if u.email == FACTORY_ADMIN {
+            factory = Some(u);
+        } else if admin.is_none() && u.is_superuser && u.is_active {
+            admin = Some(u);
+        }
+    }
+    match factory {
+        Some(f) if f.is_active => Some(f),
+        f => admin.or(f),
+    }
+}
+
 fn caller_of(u: &UserRow, mode: &'static str, token_hash: Option<String>) -> Caller {
-    Caller { user_id: u.id.clone(), username: u.email.clone(), admin: u.is_superuser, mode, token_hash, token_name: None }
+    Caller { user_id: u.id.clone(), username: u.email.clone(), admin: u.is_superuser, active: u.is_active, mode, token_hash, token_name: None }
 }
 
 /// `Authorization: Bearer <token>`.
@@ -172,9 +209,10 @@ async fn token_caller(hub: &AppState, token: &str) -> Option<Caller> {
     Some(c)
 }
 
-/// What a token may not do: manage sign-in, accounts and tokens, or open a shell.
+/// What a token may not do: manage sign-in, accounts and tokens, open a shell, or restore a
+/// backup (a restore writes files as root, D60).
 fn token_forbidden(path: &str) -> bool {
-    ["/api/v2/tokens", "/api/v2/users", "/api/v2/security", "/api/v2/session", "/ws/v2/terminal"].iter().any(|p| path == *p || path.starts_with(&format!("{p}/")))
+    ["/api/v2/tokens", "/api/v2/users", "/api/v2/security", "/api/v2/session", "/ws/v2/terminal", "/api/v2/backups/restore", "/api/v2/backups/factory/restore"].iter().any(|p| path == *p || path.starts_with(&format!("{p}/")))
 }
 
 async fn resolve(hub: &AppState, token: Option<String>, local: bool) -> Option<Caller> {
@@ -206,8 +244,13 @@ pub async fn layer(State(hub): State<AppState>, mut req: Request, next: Next) ->
     if !origin_ok(&req) {
         return ApiError(Error::Forbidden("requests from other sites are refused".into())).into_response();
     }
+    let bearer = bearer_token(req.headers());
+    let local = req.extensions().get::<LocalSocket>().is_some();
+    if is_websocket(&req) && !websocket_origin_ok(req.headers(), bearer.is_some(), local) {
+        return ApiError(Error::Forbidden("WebSockets from other sites are refused".into())).into_response();
+    }
     let public = is_public(req.method(), req.uri().path());
-    if let Some(bearer) = bearer_token(req.headers()) {
+    if let Some(bearer) = bearer {
         let Some(c) = token_caller(&hub, &bearer).await else {
             return ApiError(Error::Unauthorized("the API token is not valid".into())).into_response();
         };
@@ -220,7 +263,6 @@ pub async fn layer(State(hub): State<AppState>, mut req: Request, next: Next) ->
         return res;
     }
     let token = cookie_token(req.headers());
-    let local = req.extensions().get::<LocalSocket>().is_some();
     match resolve(&hub, token, local).await {
         Some(c) => {
             req.extensions_mut().insert(c);
@@ -502,10 +544,16 @@ pub async fn security_enable(State(hub): State<AppState>, Json(b): Json<SignIn>)
         .run(move |db| {
             db.factory_aside(FACTORY_ADMIN, &locked)?;
             let user = match db.user_by_email(&u2)? {
-                Some(u) if factory => u,
                 Some(u) => {
-                    db.set_password_hash(&u.id, &hash)?;
-                    u
+                    if !factory {
+                        db.set_password_hash(&u.id, &hash)?;
+                    }
+                    // 1.1.1's UI can disable an account; sign-in on with nobody able to sign in
+                    // would lock the owner out, so the chosen account is made active again
+                    if !u.is_active {
+                        db.set_active(&u.id, true)?;
+                    }
+                    UserRow { is_active: true, ..u }
                 }
                 None => db.create_user(&id, &u2, &hash, true)?,
             };
@@ -530,9 +578,14 @@ pub async fn security_disable(State(hub): State<AppState>) -> ApiResult<Json<Val
     hub.store
         .run(|db| {
             db.save_page_settings("security", "Authorization Settings", &[("enabled".into(), bool_str(false))])?;
-            // the factory account's own password back, so the previous versions' UI can sign
-            // itself in on the open hub after going back
-            db.factory_back(FACTORY_ADMIN)
+            // the factory account's own password back, and the account active again (1.1.1 can
+            // disable it), so the previous versions' UI can sign itself in on the open hub
+            // after going back; on an open hub a disabled account protects nothing
+            db.factory_back(FACTORY_ADMIN)?;
+            if let Some(u) = db.user_by_email(FACTORY_ADMIN)?.filter(|u| !u.is_active) {
+                db.set_active(&u.id, true)?;
+            }
+            Ok(())
         })
         .await?;
     *lock(&hub.open_user) = None;
@@ -541,7 +594,7 @@ pub async fn security_disable(State(hub): State<AppState>) -> ApiResult<Json<Val
 }
 
 fn user_json(u: &UserRow) -> Value {
-    json!({ "id": u.id, "username": u.email, "admin": u.is_superuser })
+    json!({ "id": u.id, "username": u.email, "admin": u.is_superuser, "active": u.is_active })
 }
 
 pub async fn users_list(State(hub): State<AppState>) -> ApiResult<Json<Value>> {
@@ -619,8 +672,9 @@ pub async fn users_delete(State(hub): State<AppState>, Extension(c): Extension<C
             if !users.iter().any(|u| u.id == i2) {
                 return Err(Error::not_found("account"));
             }
-            if users.len() <= 1 {
-                return Err(Error::Conflict("the last account cannot be removed".into()));
+            // inactive accounts (1.x can disable one) cannot sign in, so they do not count
+            if !users.iter().any(|u| u.id != i2 && u.is_active) {
+                return Err(Error::Conflict("the last active account cannot be removed".into()));
             }
             db.delete_user(&i2)?;
             db.delete_user_sessions(&i2, None)
@@ -636,4 +690,182 @@ pub async fn prune_sessions(hub: &Arc<Hub>) {
     let now = now_unix();
     lock(&hub.sessions).retain(|_, s| s.expires > now);
     let _ = hub.store.run(move |db| db.delete_expired_sessions(now)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{Config, TokenInfo};
+    use smhub_model::Result;
+    use smhub_store::{Store, Upgrade};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_token_cannot_restore_a_backup() {
+        assert!(token_forbidden("/api/v2/backups/restore"));
+        assert!(token_forbidden("/api/v2/backups/factory/restore"));
+        assert!(token_forbidden("/ws/v2/terminal"));
+        assert!(!token_forbidden("/api/v2/backups/archive"));
+        assert!(!token_forbidden("/api/v2/backups/factory"));
+    }
+
+    fn user(id: &str, email: &str, active: bool, admin: bool) -> UserRow {
+        UserRow { id: id.into(), email: email.into(), is_active: active, is_superuser: admin, hashed_password: String::new() }
+    }
+
+    /// A hub with an empty database under a fresh temp directory.
+    fn hub(name: &str) -> Result<AppState> {
+        let root = std::env::temp_dir().join(format!("smhub-auth-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        let store = Store::open(&root.join("backend.db"), &root.join("smhubd.db"), &Upgrade { zigbee_adapter: "zstack", rtos_key: "" })?;
+        let sys = Arc::new(smhub_sys::Sys::new(&root, None));
+        Ok(crate::state::Hub::new(sys, store, Config { version: "test".into(), upload_dir: root.join("up") }))
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            if let Ok(v) = HeaderValue::from_str(v) {
+                h.insert(*k, v);
+            }
+        }
+        h
+    }
+
+    #[test]
+    fn a_websocket_needs_an_origin_naming_this_host() {
+        let ok = |pairs: &[(&'static str, &str)], bearer: bool, local: bool| websocket_origin_ok(&headers(pairs), bearer, local);
+        // the UI, served by the hub: same host, default ports, any case
+        assert!(ok(&[("host", "192.168.1.20"), ("origin", "http://192.168.1.20")], false, false));
+        assert!(ok(&[("host", "smhub.local"), ("origin", "https://SMHUB.local:443")], false, false));
+        assert!(ok(&[("host", "smhub.local:8080"), ("origin", "http://smhub.local:8080")], false, false));
+        // another site, another port, a sandboxed page, no Host
+        assert!(!ok(&[("host", "192.168.1.20"), ("origin", "http://evil.example")], false, false));
+        assert!(!ok(&[("host", "192.168.1.20"), ("origin", "http://192.168.1.20:8080")], false, false));
+        assert!(!ok(&[("host", "192.168.1.20"), ("origin", "null")], false, false));
+        assert!(!ok(&[("origin", "http://192.168.1.20")], false, false));
+        // no Origin: a browser always sends one, so only a program with a token or the local socket
+        assert!(!ok(&[("host", "192.168.1.20")], false, false));
+        assert!(ok(&[("host", "192.168.1.20")], true, false));
+        assert!(ok(&[("host", "192.168.1.20")], false, true));
+        // a token does not make another site's page acceptable
+        assert!(!ok(&[("host", "192.168.1.20"), ("origin", "http://evil.example")], true, false));
+    }
+
+    /// Send one raw HTTP/1.1 request and return the status code.
+    async fn status(addr: std::net::SocketAddr, path: &str, extra: &str) -> Result<u16> {
+        let mut s = tokio::net::TcpStream::connect(addr).await?;
+        let req = format!("GET {path} HTTP/1.1\r\nHost: smhub.local\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n{extra}\r\n");
+        s.write_all(req.as_bytes()).await?;
+        let mut buf = vec![0u8; 256];
+        let n = s.read(&mut buf).await?;
+        let line = String::from_utf8_lossy(&buf[..n]).into_owned();
+        line.split(' ').nth(1).and_then(|c| c.parse().ok()).ok_or_else(|| Error::internal(format!("no status in {line:?}")))
+    }
+
+    #[tokio::test]
+    async fn the_layer_refuses_websockets_from_other_sites() -> Result<()> {
+        let hub = hub("layer")?;
+        // an account with an API token, for the script case
+        let u = hub.store.run(|db| db.create_user("u1", "owner@example.com", "$x", true)).await?;
+        let token = "smhub_test-token";
+        lock(&hub.tokens).insert(smhub_auth::token_hash(token), TokenInfo { id: "t1".into(), user_id: u.id, name: "script".into(), last_written: now_unix() });
+        let app = axum::Router::new()
+            .route("/ws/v2/events", axum::routing::get(|| async { "through" }))
+            .layer(axum::middleware::from_fn_with_state(hub.clone(), layer))
+            .with_state(hub.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        assert_eq!(status(addr, "/ws/v2/events", "Origin: http://smhub.local\r\n").await?, 200);
+        assert_eq!(status(addr, "/ws/v2/events", "Origin: http://evil.example\r\n").await?, 403);
+        assert_eq!(status(addr, "/ws/v2/events", "").await?, 403);
+        assert_eq!(status(addr, "/ws/v2/events", &format!("Authorization: Bearer {token}\r\n")).await?, 200);
+        assert_eq!(status(addr, "/ws/v2/events", &format!("Authorization: Bearer {token}\r\nOrigin: http://evil.example\r\n")).await?, 403);
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_hub_acts_as_an_active_account() {
+        let pick = |users: Vec<UserRow>| open_user_of(users).map(|u| u.id);
+        let factory = |active| user("f", FACTORY_ADMIN, active, true);
+        assert_eq!(pick(vec![user("a", "a@example.com", true, true), factory(true)]), Some("f".into()));
+        // 1.1.1's UI disabled the factory account: the first active administrator
+        assert_eq!(pick(vec![user("a", "a@example.com", false, true), user("b", "b@example.com", true, false), user("c", "c@example.com", true, true), factory(false)]), Some("c".into()));
+        // no active administrator: the factory account all the same
+        assert_eq!(pick(vec![user("b", "b@example.com", true, false), factory(false)]), Some("f".into()));
+        assert_eq!(pick(vec![user("a", "a@example.com", false, true)]), None);
+    }
+
+    async fn enable(hub: &AppState, name: &str) -> Result<()> {
+        let r = security_enable(State(hub.clone()), Json(SignIn { username: name.into(), password: "a long password".into() })).await;
+        r.map(|_| ()).map_err(|e| e.0)
+    }
+
+    #[tokio::test]
+    async fn turning_sign_in_on_reactivates_the_chosen_account() -> Result<()> {
+        let hub = hub("enable")?;
+        let active = |id: &'static str| {
+            let hub = hub.clone();
+            async move { hub.store.run(move |db| db.user_by_id(id)).await.map(|u| u.map(|u| u.is_active)) }
+        };
+        hub.store
+            .run(|db| {
+                db.create_user("f", FACTORY_ADMIN, "$factory", true)?;
+                db.create_user("o", "owner@example.com", "$owner", false)?;
+                db.set_active("f", false)?;
+                db.set_active("o", false)
+            })
+            .await?;
+        // the factory name, disabled by 1.1.1's UI
+        enable(&hub, FACTORY_ADMIN).await?;
+        assert_eq!(active("f").await?, Some(true));
+        assert!(hub.security_required.load(Ordering::Relaxed));
+        // another existing name, disabled
+        hub.store.run(|db| db.set_active("f", false)).await?;
+        enable(&hub, "owner@example.com").await?;
+        assert_eq!(active("o").await?, Some(true));
+        // the factory account is not reactivated when someone else is chosen
+        assert_eq!(active("f").await?, Some(false));
+        // and the open hub then acts as an active account (the owner is no administrator here)
+        *lock(&hub.open_user) = None;
+        assert_eq!(open_user(&hub).await.map(|u| u.id), Some("f".into()));
+        // turning sign-in off makes the factory account active again, for 1.x's own sign-in
+        security_disable(State(hub.clone())).await.map(|_| ()).map_err(|e| e.0)?;
+        assert_eq!(active("f").await?, Some(true));
+        assert!(!hub.security_required.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inactive_accounts_do_not_count_as_the_last_one() -> Result<()> {
+        let hub = hub("delete")?;
+        hub.store
+            .run(|db| {
+                db.create_user("f", FACTORY_ADMIN, "$factory", true)?;
+                db.create_user("o", "owner@example.com", "$owner", true)?;
+                db.create_user("x", "other@example.com", "$other", true)?;
+                db.set_active("f", false)
+            })
+            .await?;
+        let me = caller_of(&user("x", "other@example.com", true, true), "password", None);
+        let del = |id: &'static str| users_delete(State(hub.clone()), Extension(me.clone()), Path(id.to_owned()));
+        // the disabled factory account may go while an active one stays
+        del("f").await.map_err(|e| e.0)?;
+        // removing the owner would leave only the caller: allowed
+        del("o").await.map_err(|e| e.0)?;
+        hub.store
+            .run(|db| {
+                db.create_user("o", "owner@example.com", "$owner", true)?;
+                db.set_active("o", false)
+            })
+            .await?;
+        // the caller is the last active account; the inactive owner does not count
+        let me2 = caller_of(&user("y", "nobody@example.com", true, true), "password", None);
+        let r = users_delete(State(hub.clone()), Extension(me2), Path("x".into())).await;
+        assert!(matches!(r, Err(ApiError(Error::Conflict(_)))));
+        Ok(())
+    }
 }

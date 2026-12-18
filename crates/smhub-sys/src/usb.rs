@@ -15,6 +15,17 @@ pub struct UsbDevice {
     pub bus: Option<String>,
 }
 
+/// Whether a device is a USB controller's own root hub (Linux Foundation 1.1, 2.0 and 3.0 root
+/// hubs, `1d6b:0001`–`0003`): part of the hub itself, not something plugged in.
+fn root_hub(d: &UsbDevice) -> bool {
+    d.id.strip_prefix("1d6b:").is_some_and(|p| matches!(p, "0001" | "0002" | "0003")) || d.name.ends_with("root hub")
+}
+
+/// The devices plugged in, from `lsusb`: root hubs are left out.
+pub fn plugged_in(text: &str) -> Vec<UsbDevice> {
+    parse_lsusb(text).into_iter().filter(|d| !root_hub(d)).collect()
+}
+
 /// Parse plain `lsusb` lines: `Bus 001 Device 002: ID 1d6b:0002 Linux Foundation 2.0 root hub`.
 pub fn parse_lsusb(text: &str) -> Vec<UsbDevice> {
     text.lines()
@@ -61,10 +72,10 @@ impl Sys {
         fsx::write_plain(&self.p(MODE_FILE), format!("{mode}\n").as_bytes())
     }
 
-    /// Connected USB devices from `lsusb`.
+    /// Connected USB devices from `lsusb`, without the controllers' root hubs.
     pub async fn usb_devices(&self) -> Vec<UsbDevice> {
         match self.exec("lsusb", &[], QUICK).await {
-            Ok(o) => parse_lsusb(&o.stdout),
+            Ok(o) => plugged_in(&o.stdout),
             Err(_) => Vec::new(),
         }
     }
@@ -100,5 +111,13 @@ mod tests {
         assert_eq!(d.len(), 2);
         assert_eq!(d[1].id, "1e0e:9011");
         assert_eq!(d[0].name, "Linux Foundation 2.0 root hub");
+    }
+
+    #[test]
+    fn root_hubs_are_not_listed() {
+        let text = "Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub\nBus 002 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub\nBus 003 Device 001: ID 1d6b:0001\nBus 001 Device 003: ID 0658:0200 Sigma Designs, Inc. Aeotec Z-Stick Gen5 (ZW090) - UZB\nBus 001 Device 004: ID 1d6b:0104 Linux Foundation Multifunction Composite Gadget\n";
+        let d = plugged_in(text);
+        let ids: Vec<&str> = d.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["0658:0200", "1d6b:0104"]);
     }
 }

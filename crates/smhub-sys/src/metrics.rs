@@ -1,5 +1,7 @@
 //! CPU, memory, swap, load, uptime and storage, read from `/proc` and `statvfs`.
 
+use std::sync::atomic::Ordering;
+
 use serde::Serialize;
 
 use crate::{Sys, lock};
@@ -33,6 +35,11 @@ pub struct Metrics {
     pub swap: Usage,
     pub uptime_s: f64,
     pub storage: Vec<Storage>,
+    /// Whether `traffic` and `programs` are read at all; both are empty when not.
+    pub live_details: bool,
+    pub traffic: Vec<crate::traffic::Traffic>,
+    /// Memory and CPU per service, the largest first.
+    pub programs: Vec<crate::programs::Program>,
 }
 
 fn cpu_sample(text: &str) -> Option<CpuSample> {
@@ -81,6 +88,16 @@ impl Sys {
         Some(Storage { id, path: path.to_owned(), total, used: total.saturating_sub(free) })
     }
 
+    /// Read the traffic and the programs with the metrics, or leave both out. Off also drops what
+    /// was kept for them, so the first reading after turning it on again starts afresh.
+    pub fn set_live_details(&self, on: bool) {
+        self.live_details.store(on, Ordering::Relaxed);
+        if !on {
+            *lock(&self.traffic_prev) = None;
+            *lock(&self.programs_prev) = None;
+        }
+    }
+
     /// Current metrics. CPU use is measured since the previous call (or since boot).
     pub fn metrics(&self) -> Metrics {
         let stat = std::fs::read_to_string(self.p("/proc/stat")).unwrap_or_default();
@@ -102,7 +119,9 @@ impl Sys {
         let load = [lv.first().copied().unwrap_or(0.0), lv.get(1).copied().unwrap_or(0.0), lv.get(2).copied().unwrap_or(0.0)];
         let (memory, swap) = meminfo(&std::fs::read_to_string(self.p("/proc/meminfo")).unwrap_or_default());
         let storage = [self.storage("user", "/mnt/user"), self.storage("sdcard", "/mnt/sdcard")].into_iter().flatten().collect();
-        Metrics { cpu_percent, load, memory, swap, uptime_s: self.uptime(), storage }
+        let live_details = self.live_details.load(Ordering::Relaxed);
+        let (traffic, programs) = if live_details { (self.traffic(), self.programs(now.map(|n| n.total))) } else { (Vec::new(), Vec::new()) };
+        Metrics { cpu_percent, load, memory, swap, uptime_s: self.uptime(), storage, live_details, traffic, programs }
     }
 }
 
@@ -116,5 +135,36 @@ mod tests {
         assert_eq!(s.map(|s| (s.busy, s.total)), Some((200, 1000)));
         let (m, sw) = meminfo("MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n");
         assert_eq!((m.total, m.used, sw.total), (1_024_000, 614_400, 0));
+    }
+
+    #[test]
+    fn live_details_off_reads_neither_traffic_nor_programs() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("smhub-metrics-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proc/net"))?;
+        std::fs::write(root.join("proc/stat"), "cpu  100 0 100 700 100 0 0 0 0 0\n")?;
+        std::fs::write(root.join("proc/meminfo"), "MemTotal: 1000 kB\nMemAvailable: 400 kB\n")?;
+        let dev = "Inter-| Receive | Transmit\n face |bytes\n  eth0: 1000 2 0 0 0 0 0 0 500 1 0 0 0 0 0 0\n";
+        std::fs::write(root.join("proc/net/dev"), dev)?;
+        let sys = Sys::new(&root, None);
+        // off unless turned on
+        let m = sys.metrics();
+        assert!(!m.live_details && m.traffic.is_empty() && m.programs.is_empty());
+        sys.set_live_details(true);
+        let m = sys.metrics();
+        assert!(m.live_details);
+        assert_eq!(m.traffic.len(), 1);
+        assert!(lock(&sys.traffic_prev).is_some() && lock(&sys.programs_prev).is_some());
+        // off: the rest of the metrics stays, and nothing is kept for the two
+        sys.set_live_details(false);
+        let m = sys.metrics();
+        assert!(!m.live_details && m.traffic.is_empty() && m.programs.is_empty());
+        assert_eq!((m.memory.total, m.memory.used), (1_024_000, 614_400));
+        assert!(lock(&sys.traffic_prev).is_none() && lock(&sys.programs_prev).is_none());
+        // on again: totals at once, a rate only from the second reading
+        sys.set_live_details(true);
+        let m = sys.metrics();
+        assert_eq!(m.traffic.first().map(|t| (t.rx_bytes, t.rx_rate)), Some((1000, None)));
+        std::fs::remove_dir_all(&root)
     }
 }

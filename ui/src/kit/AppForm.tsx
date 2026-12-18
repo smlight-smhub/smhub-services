@@ -1,6 +1,7 @@
 // The one renderer for app settings forms (D33). The form comes from the
-// package's schema.json through the API; the hub validates everything, the
-// form only adds the hints the schema gives.
+// package's schema.json through the API. The hub checks types, ranges, choices
+// and lengths; a `pattern` is only a hint this form checks (the hub has no
+// regular expressions).
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { ChevronDown, ChevronUp, RotateCcw, Save } from 'lucide-preact';
 import type { AppSettingValues, FormField } from '../api/types';
@@ -60,11 +61,12 @@ function validate(f: FormField, v: unknown, secretSet: boolean): string | undefi
     if (f.max !== undefined && v > f.max) return t('form.max', { max: f.max });
     if (f.type === 'integer' && !Number.isInteger(v)) return t('form.integer');
   }
+  if (f.max_length !== undefined && typeof v === 'string' && [...v].length > f.max_length) return t('form.maxLength', { max: f.max_length });
   if (f.pattern && typeof v === 'string') {
     try {
-      if (!new RegExp(`^(?:${f.pattern})$`).test(v)) return t('form.pattern');
+      if (!new RegExp(`^(?:${f.pattern})$`).test(v)) return f.pattern_message ? packageText(f.pattern_message, f.pattern_message) : t('form.pattern');
     } catch {
-      /* a pattern the browser cannot read: the hub checks it */
+      /* a pattern the browser cannot read: not checked */
     }
   }
   return undefined;
@@ -107,6 +109,8 @@ export function AppForm({
     });
   };
   const err = (key: string) => local[key] ?? hubErrors?.[key];
+  // `hiddenBy` in the package: the field shows only while that switch is on (as 1.x's form)
+  const hidden = (f: FormField) => !!f.hidden_by && !draft[f.hidden_by];
 
   // Settings the app owns (Z-Wave network keys among them): shown, never sent.
   const locked = useMemo(() => {
@@ -127,6 +131,7 @@ export function AppForm({
       if (!on) continue;
       for (const f of g.fields) {
         if (f.advanced && !showAdvanced) continue;
+        if (hidden(f)) continue;
         if (f.read_only) continue;
         const m = validate(f, draft[f.key], secrets.includes(f.key));
         if (m) found[f.key] = m;
@@ -156,6 +161,7 @@ export function AppForm({
 
   const field = (f: FormField) => {
     if (f.advanced && !showAdvanced) return null;
+    if (hidden(f)) return null;
     const label = packageText(f.label, f.key);
     const ro = !!f.read_only;
     const own = f.description ? packageText(f.description, f.description) : undefined;
@@ -216,7 +222,8 @@ export function AppForm({
             readOnly={ro}
             mono={ro || undefined}
             pattern={f.pattern}
-            placeholder={f.type === 'password' && secrets.includes(f.key) ? t('form.secretSet') : undefined}
+            maxLength={f.max_length}
+            placeholder={f.type === 'password' && secrets.includes(f.key) ? t('form.secretSet') : f.placeholder}
             autoComplete={f.type === 'password' ? 'new-password' : 'off'}
             error={err(f.key)}
           />

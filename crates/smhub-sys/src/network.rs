@@ -1,10 +1,11 @@
 //! Networking through NetworkManager's `nmcli` (the plan's fallback to D-Bus in D24, chosen for
 //! maturity and zero idle memory). Connection names follow the old backend: Ethernet `eth0`,
 //! Wi-Fi named after the SSID, WireGuard `wg0`; existing connections are modified, never
-//! duplicated.
+//! duplicated. The hotspot is NetworkManager's own access-point connection `smhub-hotspot`
+//! (D61).
 
 use std::collections::BTreeMap;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -18,6 +19,24 @@ pub const WIFI_IF: &str = "wlan0";
 pub const ETH_IF: &str = "eth0";
 pub const WG_NAME: &str = "wg0";
 const CONN_DIR: &str = "/etc/NetworkManager/system-connections";
+
+/// The hub's access-point connection, made and owned by the daemon (D61).
+pub const HOTSPOT_NAME: &str = "smhub-hotspot";
+/// While the hotspot is on it comes before every saved network when NetworkManager picks a
+/// connection for the Wi-Fi at start (saved networks keep NetworkManager's default, 0).
+const HOTSPOT_PRIORITY: &str = "100";
+/// Whether phones on the hotspot reach past the hub (the hub's uplink, the internet).
+/// NetworkManager's shared mode always forwards and masquerades (`ipv4.forwarding` is ignored
+/// with `ipv4.method shared`), so when this is `false` the hotspot's own profile carries
+/// [`HOTSPOT_RULE`], which refuses every packet from the hotspot that is not for the hub.
+const HOTSPOT_REACHES_UPLINK: bool = false;
+/// A routing rule for packets that arrive on the Wi-Fi: packets for the hub's own addresses are
+/// found in the `local` table (rule 0) first, DHCP and multicast never reach the rules, so this
+/// refuses only what the hub would forward. NetworkManager adds it while the hotspot is up and
+/// removes it when it goes down.
+const HOTSPOT_RULE: &str = "priority 100 iif wlan0 prohibit";
+/// WPA2-PSK passphrases: 8 to 63 printable ASCII characters (IEEE 802.11i).
+pub const HOTSPOT_PASSWORD_LEN: std::ops::RangeInclusive<usize> = 8..=63;
 
 /// Split one line of `nmcli -t` output on unescaped colons.
 pub fn split_terse(line: &str) -> Vec<String> {
@@ -50,6 +69,7 @@ pub struct Interface {
     pub gateway: Option<String>,
     pub dns: Vec<String>,
     pub speed_mbps: Option<u32>,
+    pub duplex: Option<&'static str>,
 }
 
 fn kind_of(name: &str, nm_type: &str) -> &'static str {
@@ -159,6 +179,192 @@ pub struct WifiState {
     pub current: Option<CurrentWifi>,
     pub saved: Vec<SavedWifi>,
     pub networks: Vec<WifiNetwork>,
+    pub hotspot: Hotspot,
+}
+
+/// The hotspot as `GET /wifi` reports it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Hotspot {
+    /// Switched on: it runs now and comes back after a restart.
+    pub enabled: bool,
+    /// NetworkManager runs it on the Wi-Fi now.
+    pub active: bool,
+    pub ssid: String,
+    /// Shown, not write-only: it is there to be given to phones (D61). `None` until the
+    /// hotspot is first switched on or given a password.
+    pub password: Option<String>,
+    /// The hub's address for phones on the hotspot, while it runs.
+    pub address: Option<String>,
+}
+
+/// A change of the hotspot; `None` leaves that part as it is.
+#[derive(Debug, Clone, Default)]
+pub struct HotspotChange {
+    pub enabled: Option<bool>,
+    pub ssid: Option<String>,
+    pub password: Option<String>,
+}
+
+/// The hotspot's profile as NetworkManager keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HotspotProfile {
+    ssid: String,
+    psk: String,
+    autoconnect: bool,
+}
+
+/// Parse `nmcli -s -t -f 802-11-wireless.ssid,802-11-wireless-security.psk,connection.autoconnect
+/// connection show smhub-hotspot`. In this form nmcli prints each property as `name:value` with
+/// the value as it is, not escaped (checked with nmcli 1.56 on a hub), so the line is split at
+/// its first colon only: a name or a password may contain `:` and `\`.
+fn parse_hotspot_profile(text: &str) -> HotspotProfile {
+    let mut p = HotspotProfile::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        match k {
+            "802-11-wireless.ssid" => p.ssid = v.to_string(),
+            "802-11-wireless-security.psk" => p.psk = v.to_string(),
+            "connection.autoconnect" => p.autoconnect = v == "yes",
+            _ => {}
+        }
+    }
+    p
+}
+
+/// The hotspot's network name until the owner picks one: `SMHUB-` and the last four characters
+/// of the device id (the EEPROM's UUID, as `System.device_id` reports it), in capitals; on a
+/// board without an EEPROM the last four hex digits of the Wi-Fi MAC address; else `SMHUB`.
+pub fn default_hotspot_ssid(device_id: Option<&str>, mac: Option<&str>) -> String {
+    let tail = |s: &str| {
+        let hex: Vec<char> = s.chars().filter(char::is_ascii_hexdigit).collect();
+        (hex.len() >= 4).then(|| hex[hex.len() - 4..].iter().collect::<String>().to_ascii_uppercase())
+    };
+    match device_id.and_then(tail).or_else(|| mac.and_then(tail)) {
+        Some(t) => format!("SMHUB-{t}"),
+        None => "SMHUB".to_owned(),
+    }
+}
+
+/// A hotspot's network name: 1 to 32 bytes (the 802.11 limit), no control characters, and no
+/// space at either end (phones and `nmcli` do not keep those reliably).
+pub fn check_hotspot_ssid(s: &str) -> Result<()> {
+    if s.trim().is_empty() || s.len() > 32 {
+        return Err(Error::invalid("ssid", "a network name has 1 to 32 bytes"));
+    }
+    if s.chars().any(char::is_control) || s.trim() != s {
+        return Err(Error::invalid("ssid", "a network name has no control characters and no space at either end"));
+    }
+    Ok(())
+}
+
+/// A hotspot's password: a WPA2 passphrase of 8 to 63 printable ASCII characters, with no space
+/// at either end.
+pub fn check_hotspot_password(p: &str) -> Result<()> {
+    if !HOTSPOT_PASSWORD_LEN.contains(&p.len()) || !p.bytes().all(|b| (0x20..=0x7e).contains(&b)) || p.trim() != p {
+        return Err(Error::invalid("password", "a hotspot password has 8 to 63 letters, digits, spaces or keyboard symbols, with no space at either end"));
+    }
+    Ok(())
+}
+
+/// The hotspot's Wi-Fi channel, from its network name: one of the three 2.4 GHz channels that do
+/// not overlap and that every region allows. A name always gives the same channel, and hubs side
+/// by side spread over the three. Left to itself NetworkManager also picks 13, which a phone set
+/// to a region without that channel (the US) does not show. The hash (FNV-1a) is written out
+/// because the standard library does not promise its own to stay the same.
+fn hotspot_channel(ssid: &str) -> &'static str {
+    let hash = ssid.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    match hash % 3 {
+        0 => "1",
+        1 => "6",
+        _ => "11",
+    }
+}
+
+/// The hotspot profile's settings for `nmcli connection add|modify`: an access point on the
+/// 2.4 GHz band, WPA2 only (RSN with CCMP), addresses handed out by NetworkManager's shared
+/// mode, no IPv6.
+fn hotspot_args(ssid: &str, psk: &str, on: bool) -> Vec<String> {
+    let rules = if HOTSPOT_REACHES_UPLINK { "" } else { HOTSPOT_RULE };
+    [
+        ("connection.autoconnect", yes(on)),
+        ("connection.autoconnect-priority", HOTSPOT_PRIORITY),
+        ("802-11-wireless.ssid", ssid),
+        ("802-11-wireless.mode", "ap"),
+        ("802-11-wireless.band", "bg"),
+        ("802-11-wireless.channel", hotspot_channel(ssid)),
+        ("ipv4.method", "shared"),
+        ("ipv4.routing-rules", rules),
+        ("ipv6.method", "disabled"),
+        ("wifi-sec.key-mgmt", "wpa-psk"),
+        ("wifi-sec.proto", "rsn"),
+        ("wifi-sec.pairwise", "ccmp"),
+        ("wifi-sec.group", "ccmp"),
+        ("wifi-sec.psk", psk),
+    ]
+    .into_iter()
+    .flat_map(|(k, v)| [k.to_owned(), v.to_owned()])
+    .collect()
+}
+
+/// Whether `nmcli -t -f DEVICE,TYPE device` lists `name` as a Wi-Fi device.
+fn lists_wifi_device(text: &str, name: &str) -> bool {
+    text.lines().any(|l| {
+        let f = split_terse(l);
+        f.first().map(String::as_str) == Some(name) && f.get(1).map(String::as_str) == Some("wifi")
+    })
+}
+
+/// Whether wpa_supplicant's D-Bus `Capabilities`, as `dbus-send --print-reply` prints them,
+/// include access-point mode: an element that is exactly `"ap"`.
+pub fn supplicant_can_ap(text: &str) -> bool {
+    text.split('"').skip(1).step_by(2).any(|s| s == "ap")
+}
+
+fn ip_of(cidr: &str) -> Option<IpAddr> {
+    cidr.split('/').next()?.trim().parse().ok()
+}
+
+/// Whether `ip` lies in the network of `cidr` (an interface address with its prefix).
+fn in_network(ip: IpAddr, cidr: &str) -> bool {
+    let Some((a, p)) = cidr.split_once('/') else { return false };
+    let (Ok(net), Ok(p)) = (a.parse::<IpAddr>(), p.parse::<u32>()) else { return false };
+    match (ip, net) {
+        (IpAddr::V4(x), IpAddr::V4(n)) if p <= 32 => {
+            let m = u32::MAX.checked_shl(32 - p).unwrap_or(0);
+            u32::from(x) & m == u32::from(n) & m
+        }
+        (IpAddr::V6(x), IpAddr::V6(n)) if p <= 128 => {
+            let m = u128::MAX.checked_shl(128 - p).unwrap_or(0);
+            u128::from(x) & m == u128::from(n) & m
+        }
+        _ => false,
+    }
+}
+
+/// The address in a `Host` header, without its port: `192.168.1.20:8080`, `[fe80::1]`.
+fn host_ip(host: &str) -> Option<IpAddr> {
+    let h = host.trim();
+    let h = match h.strip_prefix('[') {
+        Some(rest) => rest.split(']').next()?,
+        None if h.matches(':').count() == 1 => h.split(':').next()?,
+        None => h,
+    };
+    h.parse().ok()
+}
+
+/// Whether a request reached the hub through interface `name`: the address the browser asked
+/// for (`Host`) is one of the interface's, or the browser's own address (nginx's `X-Real-IP`)
+/// lies in one of the interface's networks and in no other connected interface's. Behind stunnel
+/// every browser has the loopback address, and only `Host` tells. A host name (`smhub.local`)
+/// with a browser in two of the hub's networks cannot be told apart and counts as not.
+pub fn arrives_over(name: &str, host: Option<&str>, client: Option<&str>, ifaces: &[Interface]) -> bool {
+    let Some(iface) = ifaces.iter().find(|i| i.name == name && i.state == "connected") else { return false };
+    if host.and_then(host_ip).is_some_and(|h| iface.addresses.iter().any(|a| ip_of(a) == Some(h))) {
+        return true;
+    }
+    let Some(c) = client.and_then(|c| c.trim().parse::<IpAddr>().ok()).filter(|c| !c.is_loopback()) else { return false };
+    iface.addresses.iter().any(|a| in_network(c, a))
+        && !ifaces.iter().filter(|i| i.name != name && i.state == "connected").any(|i| i.addresses.iter().any(|a| in_network(c, a)))
 }
 
 /// Validate an IPv4 or IPv6 address with an optional prefix.
@@ -250,9 +456,19 @@ impl Sys {
                 i.speed_mbps = fsx::read_trim(&self.p(&format!("/sys/class/net/{}/speed", i.name)))
                     .and_then(|s| s.parse::<i64>().ok())
                     .and_then(|s| u32::try_from(s).ok());
+                i.duplex = self.duplex(&i.name);
             }
         }
         list
+    }
+
+    /// `full` or `half` from `/sys/class/net/<name>/duplex` (Ethernet only); anything else is `None`.
+    fn duplex(&self, name: &str) -> Option<&'static str> {
+        match fsx::read_trim(&self.p(&format!("/sys/class/net/{name}/duplex")))?.as_str() {
+            "full" => Some("full"),
+            "half" => Some("half"),
+            _ => None,
+        }
     }
 
     /// Whether the internet answers: NetworkManager's connectivity state, else a quick TCP
@@ -362,14 +578,17 @@ impl Sys {
         self.ethernet().await
     }
 
-    /// Wi-Fi state, saved networks and the last scan.
+    /// Wi-Fi state, saved networks, the last scan and the hotspot. While the hotspot runs, the
+    /// Wi-Fi is not connected to a network and no scan is listed.
     pub async fn wifi(&self) -> WifiState {
         let ifaces = self.interfaces().await;
+        let on_air = ifaces.iter().any(|i| i.name == WIFI_IF && i.connection.as_deref() == Some(HOTSPOT_NAME));
         let wlan = ifaces.iter().find(|i| i.name == WIFI_IF);
         let enabled = self.nmcli(&["radio", "wifi"], NM_TIMEOUT).await.is_ok_and(|s| s.trim() == "enabled");
-        let saved = self.saved_wifi().await;
+        let (saved, has_hotspot) = self.wifi_profiles().await;
+        let hotspot = self.hotspot_state(&ifaces, has_hotspot).await;
         let mut networks: Vec<WifiNetwork> = Vec::new();
-        if enabled && wlan.is_some() {
+        if enabled && wlan.is_some() && !on_air {
             let text = self
                 .nmcli(&["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,FREQ", "device", "wifi", "list", "ifname", WIFI_IF, "--rescan", "no"], NM_TIMEOUT)
                 .await
@@ -405,7 +624,7 @@ impl Sys {
             }
             networks.sort_by(|a, b| b.in_use.cmp(&a.in_use).then(b.signal.cmp(&a.signal)));
         }
-        let current = wlan.filter(|w| w.state == "connected").map(|w| {
+        let current = wlan.filter(|w| w.state == "connected" && !on_air).map(|w| {
             let ssid = networks
                 .iter()
                 .find(|n| n.in_use)
@@ -426,6 +645,7 @@ impl Sys {
             available: wlan.is_some(),
             enabled,
             state: wlan.map_or("unavailable", |w| match w.state {
+                _ if on_air => "disconnected",
                 "connected" => "connected",
                 "connecting" => "connecting",
                 "disconnected" => "disconnected",
@@ -434,15 +654,25 @@ impl Sys {
             current,
             saved,
             networks,
+            hotspot,
         }
     }
 
+    /// Saved Wi-Fi networks; the hotspot is not one of them.
     async fn saved_wifi(&self) -> Vec<SavedWifi> {
+        self.wifi_profiles().await.0
+    }
+
+    /// Saved Wi-Fi networks, and whether the hotspot's profile exists.
+    async fn wifi_profiles(&self) -> (Vec<SavedWifi>, bool) {
         let text = self.nmcli(&["-t", "-f", "NAME,TYPE,AUTOCONNECT", "connection", "show"], NM_TIMEOUT).await.unwrap_or_default();
         let mut out = Vec::new();
+        let mut hotspot = false;
         for line in text.lines() {
             let f = split_terse(line);
-            if f.len() >= 3 && f[1] == "802-11-wireless" {
+            if f.len() >= 3 && f[1] == "802-11-wireless" && f[0] == HOTSPOT_NAME {
+                hotspot = true;
+            } else if f.len() >= 3 && f[1] == "802-11-wireless" {
                 let ssid = self
                     .nmcli(&["-g", "802-11-wireless.ssid", "connection", "show", &f[0]], NM_TIMEOUT)
                     .await
@@ -451,7 +681,7 @@ impl Sys {
                 out.push(SavedWifi { name: f[0].clone(), ssid, autoconnect: f[2] == "yes" });
             }
         }
-        out
+        (out, hotspot)
     }
 
     pub async fn set_wifi_radio(&self, on: bool) -> Result<()> {
@@ -467,6 +697,10 @@ impl Sys {
     pub async fn wifi_connect(&self, ssid: &str, password: Option<&str>, security: &str, hidden: bool, ip: &IpSettings) -> Result<()> {
         if ssid.is_empty() || ssid.len() > 32 {
             return Err(Error::invalid("ssid", "a network name has 1 to 32 characters"));
+        }
+        if ssid == HOTSPOT_NAME {
+            // the connection would be named after the network and take over the hotspot's
+            return Err(Error::invalid("ssid", "this name belongs to the hub's own hotspot"));
         }
         let pw = password.unwrap_or("");
         let open = security == "none" || security == "None";
@@ -500,13 +734,134 @@ impl Sys {
         cmd.extend(args);
         let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
         self.nmcli(&refs, NM_TIMEOUT).await?;
+        // one radio: joining a network switches the hotspot off, so a restart joins it too
+        let hotspot_on = self.hotspot_profile().await.is_some_and(|p| p.autoconnect);
+        if hotspot_on {
+            self.nmcli(&["connection", "modify", HOTSPOT_NAME, "connection.autoconnect", "no"], NM_TIMEOUT).await?;
+        }
         let up = self.nmcli(&["connection", "up", ssid], UP_TIMEOUT).await.map(|_| ()).map_err(wifi_failure);
         if up.is_err() && !exists {
             // a profile made for this attempt would keep retrying in the background (it
             // connects automatically); the old backend left it behind
             let _ = self.nmcli(&["connection", "delete", ssid], NM_TIMEOUT).await;
         }
+        if up.is_err() && hotspot_on {
+            // a hub reached through its hotspot keeps it rather than being left without Wi-Fi
+            let _ = self.nmcli(&["connection", "modify", HOTSPOT_NAME, "connection.autoconnect", "yes"], NM_TIMEOUT).await;
+            let _ = self.nmcli(&["connection", "up", HOTSPOT_NAME], UP_TIMEOUT).await;
+        }
         up
+    }
+
+    /// The hotspot's profile, or `None` when there is none.
+    async fn hotspot_profile(&self) -> Option<HotspotProfile> {
+        self.nmcli(
+            &["-s", "-t", "-f", "802-11-wireless.ssid,802-11-wireless-security.psk,connection.autoconnect", "connection", "show", HOTSPOT_NAME],
+            NM_TIMEOUT,
+        )
+        .await
+        .ok()
+        .map(|t| parse_hotspot_profile(&t))
+    }
+
+    /// The default network name of this hub's hotspot.
+    fn hotspot_default_ssid(&self) -> String {
+        let mac = fsx::read_trim(&self.p(&format!("/sys/class/net/{WIFI_IF}/address")));
+        default_hotspot_ssid(self.eeprom().map(|e| e.uuid.as_str()), mac.as_deref())
+    }
+
+    /// The hotspot's state; its profile is read only when `has_profile` (from the connection
+    /// list), which saves a call on hubs that never used it.
+    async fn hotspot_state(&self, ifaces: &[Interface], has_profile: bool) -> Hotspot {
+        let profile = if has_profile { self.hotspot_profile().await } else { None };
+        let wlan = ifaces.iter().find(|i| i.name == WIFI_IF && i.connection.as_deref() == Some(HOTSPOT_NAME));
+        let active = wlan.is_some_and(|w| w.state == "connected");
+        Hotspot {
+            enabled: profile.as_ref().is_some_and(|p| p.autoconnect),
+            active,
+            ssid: profile.as_ref().map(|p| p.ssid.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| self.hotspot_default_ssid()),
+            password: profile.map(|p| p.psk).filter(|p| !p.is_empty()),
+            address: wlan
+                .filter(|_| active)
+                .and_then(|w| w.addresses.iter().filter_map(|a| ip_of(a)).find(IpAddr::is_ipv4))
+                .map(|a| a.to_string()),
+        }
+    }
+
+    /// Switch the hotspot on or off, or change its name or password (D61). The profile is made
+    /// at the first change, with a new random password unless one is given. On: the profile
+    /// connects automatically, before saved networks, and is brought up now, which ends a Wi-Fi
+    /// connection to a network. Off: it no longer connects automatically and is brought down;
+    /// NetworkManager then joins a saved network. A new name or password while it runs brings it
+    /// up again, so joined phones must join again. When it does not come up after being switched
+    /// on, it stays off; one that was on stays on.
+    pub async fn set_hotspot(&self, change: &HotspotChange) -> Result<()> {
+        if let Some(s) = &change.ssid {
+            check_hotspot_ssid(s)?;
+        }
+        if let Some(p) = &change.password {
+            check_hotspot_password(p)?;
+        }
+        let profile = self.hotspot_profile().await;
+        let was_on = profile.as_ref().is_some_and(|p| p.autoconnect);
+        let on = change.enabled.unwrap_or(was_on);
+        if profile.is_none() && !on && change.ssid.is_none() && change.password.is_none() {
+            return Ok(());
+        }
+        let old = profile.clone().unwrap_or_default();
+        let ssid = change.ssid.clone().or_else(|| Some(old.ssid.clone()).filter(|s| !s.is_empty())).unwrap_or_else(|| self.hotspot_default_ssid());
+        let psk = match change.password.clone().or_else(|| Some(old.psk.clone()).filter(|p| !p.is_empty())) {
+            Some(p) => p,
+            None => smhub_auth::new_wifi_password()?,
+        };
+        let changed = profile.is_none() || ssid != old.ssid || psk != old.psk;
+        let active = self.interfaces().await.iter().any(|i| i.name == WIFI_IF && i.connection.as_deref() == Some(HOTSPOT_NAME) && i.state != "disconnected");
+        let mut cmd: Vec<String> = if profile.is_some() {
+            vec!["connection".into(), "modify".into(), HOTSPOT_NAME.into()]
+        } else {
+            vec!["connection".into(), "add".into(), "type".into(), "wifi".into(), "ifname".into(), WIFI_IF.into(), "con-name".into(), HOTSPOT_NAME.into()]
+        };
+        cmd.extend(hotspot_args(&ssid, &psk, on));
+        let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+        self.nmcli(&refs, NM_TIMEOUT).await?;
+        if on && (!active || changed) {
+            if let Err(e) = self.nmcli(&["connection", "up", HOTSPOT_NAME], UP_TIMEOUT).await {
+                if !was_on {
+                    let _ = self.nmcli(&["connection", "modify", HOTSPOT_NAME, "connection.autoconnect", "no"], NM_TIMEOUT).await;
+                }
+                let _ = self.nmcli(&["device", "set", WIFI_IF, "autoconnect", "yes"], NM_TIMEOUT).await;
+                return Err(Error::Specific { code: "hotspot_failed", field: None, message: e.message().to_owned() });
+            }
+        } else if !on && active {
+            self.nmcli(&["connection", "down", HOTSPOT_NAME], NM_TIMEOUT).await?;
+            // a Disconnect earlier would keep the Wi-Fi from joining a saved network again
+            let _ = self.nmcli(&["device", "set", WIFI_IF, "autoconnect", "yes"], NM_TIMEOUT).await;
+        }
+        Ok(())
+    }
+
+    /// Whether this hub can run a hotspot: the Wi-Fi device exists, its driver can be an access
+    /// point, wpa_supplicant was built with access-point mode, and dnsmasq is there for
+    /// NetworkManager's shared mode to hand out addresses. Any command missing or failing
+    /// answers `false`.
+    pub async fn hotspot_supported(&self) -> bool {
+        if !self.has_program("dnsmasq") {
+            return false;
+        }
+        if !self.nmcli(&["-t", "-f", "DEVICE,TYPE", "device"], NM_TIMEOUT).await.is_ok_and(|t| lists_wifi_device(&t, WIFI_IF)) {
+            return false;
+        }
+        if !self.nmcli(&["-g", "WIFI-PROPERTIES.AP", "device", "show", WIFI_IF], NM_TIMEOUT).await.is_ok_and(|t| t.trim() == "yes") {
+            return false;
+        }
+        let caps = self
+            .exec(
+                "dbus-send",
+                &["--system", "--print-reply", "--dest=fi.w1.wpa_supplicant1", "/fi/w1/wpa_supplicant1", "org.freedesktop.DBus.Properties.Get", "string:fi.w1.wpa_supplicant1", "string:Capabilities"],
+                Duration::from_secs(5),
+            )
+            .await;
+        caps.is_ok_and(|o| o.ok() && supplicant_can_ap(&o.stdout))
     }
 
     pub async fn wifi_disconnect(&self) -> Result<()> {
@@ -683,6 +1038,22 @@ mod tests {
     }
 
     #[test]
+    fn duplex_from_sysfs() {
+        let root = std::env::temp_dir().join(format!("smhub-duplex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (name, text) in [("eth0", "full\n"), ("usb0", "unknown\n"), ("eth1", "half\n")] {
+            std::fs::create_dir_all(root.join(format!("sys/class/net/{name}"))).unwrap_or_default();
+            std::fs::write(root.join(format!("sys/class/net/{name}/duplex")), text).unwrap_or_default();
+        }
+        let sys = Sys::new(&root, None);
+        assert_eq!(sys.duplex("eth0"), Some("full"));
+        assert_eq!(sys.duplex("eth1"), Some("half"));
+        assert_eq!(sys.duplex("usb0"), None);
+        assert_eq!(sys.duplex("wlan0"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn cidr() {
         assert!(valid_cidr("10.0.0.2/32", true));
         assert!(!valid_cidr("10.0.0.2", true));
@@ -694,5 +1065,300 @@ mod tests {
     fn keyfile() {
         let k = parse_keyfile("[connection]\nid=wg0\n[wireguard-peer.ABC=]\nendpoint=h:1\nallowed-ips=0.0.0.0/0;\n");
         assert_eq!(k.get("wireguard-peer.ABC=").and_then(|p| p.get("endpoint")).map(String::as_str), Some("h:1"));
+    }
+
+    /// What `dbus-send` printed on a hub with OS 1.0.2 (wpa_supplicant 2.11 without AP mode),
+    /// whitespace squeezed.
+    const CAPS_NO_AP: &str = r#"method return time=1797558600.997809 sender=:1.4 -> destination=:1.79 serial=220 reply_serial=2 variant array [ string "pmf" string "ft" string "sha384" string "owe" string "suiteb192" string "wep_disabled" ]"#;
+
+    #[test]
+    fn supplicant_capabilities() {
+        assert!(!supplicant_can_ap(CAPS_NO_AP));
+        let multi = "method return time=1 sender=:1.4 -> destination=:1.9 serial=7 reply_serial=2\n   variant       array [\n         string \"ap\"\n         string \"mesh\"\n         string \"p2p\"\n         string \"pmf\"\n      ]\n";
+        assert!(supplicant_can_ap(multi));
+        assert!(supplicant_can_ap(&CAPS_NO_AP.replace(r#"string "ft""#, r#"string "ft" string "ap""#)));
+        // only the element itself counts
+        assert!(!supplicant_can_ap(r#"variant array [ string "ap-scan" string "wap" ]"#));
+        assert!(!supplicant_can_ap(""));
+    }
+
+    #[test]
+    fn wifi_device_listed() {
+        assert!(lists_wifi_device("eth0:ethernet\nwlan0:wifi\np2p-dev-wlan0:wifi-p2p\nlo:loopback\n", "wlan0"));
+        assert!(!lists_wifi_device("eth0:ethernet\np2p-dev-wlan0:wifi-p2p\nlo:loopback\n", "wlan0"));
+        assert!(!lists_wifi_device("wlan0:ethernet\n", "wlan0"));
+    }
+
+    #[test]
+    fn hotspot_profile_from_nmcli() {
+        // as nmcli 1.56 prints it on a hub: values not escaped, ':' and '\' as they are
+        let p = parse_hotspot_profile("802-11-wireless.ssid:Hub:Lab\n802-11-wireless-security.psk:test:pass\\word 9\nconnection.autoconnect:yes\n");
+        assert_eq!(p, HotspotProfile { ssid: "Hub:Lab".into(), psk: "test:pass\\word 9".into(), autoconnect: true });
+        assert!(!parse_hotspot_profile("connection.autoconnect:no\n").autoconnect);
+    }
+
+    #[test]
+    fn hotspot_default_name() {
+        assert_eq!(default_hotspot_ssid(Some("0123456789abcdef0123456789ab12cd"), Some("02:00:00:00:00:01")), "SMHUB-12CD");
+        assert_eq!(default_hotspot_ssid(None, Some("02:00:00:00:a0:01")), "SMHUB-A001");
+        assert_eq!(default_hotspot_ssid(Some(""), None), "SMHUB");
+    }
+
+    #[test]
+    fn hotspot_names_and_passwords() {
+        assert!(check_hotspot_ssid("SMHUB-12CD").is_ok());
+        assert!(check_hotspot_ssid("Küche Hub").is_ok());
+        assert!(check_hotspot_ssid(&"x".repeat(32)).is_ok());
+        for bad in ["", " ", &"x".repeat(33), &"ü".repeat(17), " Hub", "Hub ", "a\tb"] {
+            assert_eq!(check_hotspot_ssid(bad).err().and_then(|e| e.field().map(str::to_owned)).as_deref(), Some("ssid"), "{bad:?}");
+        }
+        assert!(check_hotspot_password("k7mq-3xtd-p9wa").is_ok());
+        assert!(check_hotspot_password("12345678").is_ok());
+        assert!(check_hotspot_password(&"x".repeat(63)).is_ok());
+        assert!(check_hotspot_password("with space~!").is_ok());
+        for bad in ["1234567", &"x".repeat(64), "pässwort1", "tab\there1", " leading1", "trailing1 "] {
+            assert_eq!(check_hotspot_password(bad).err().and_then(|e| e.field().map(str::to_owned)).as_deref(), Some("password"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hotspot_channel_from_the_name() {
+        // fixed values: a hub's channel must not move with an update
+        assert_eq!(["SMHUB", "SMHUB-0000", "SMHUB-12CD", "SMHUB-A001", "Küche Hub"].map(hotspot_channel), ["11", "6", "11", "6", "1"]);
+        let names = (0..=u16::MAX).map(|n| format!("SMHUB-{n:04X}")).chain((0..5000).map(|n| format!("Hub {n}")));
+        let mut count = std::collections::BTreeMap::new();
+        for name in names {
+            *count.entry(hotspot_channel(&name)).or_insert(0_u32) += 1;
+        }
+        // only these three, each with about a third of the names
+        assert_eq!(count.keys().copied().collect::<Vec<_>>(), ["1", "11", "6"]);
+        assert!(count.values().all(|n| (21_000..26_000).contains(n)), "{count:?}");
+    }
+
+    #[test]
+    fn hotspot_profile_settings() {
+        assert!(HOTSPOT_RULE.contains(&format!(" iif {WIFI_IF} ")));
+        let a = hotspot_args("SMHUB-12CD", "k7mq-3xtd-p9wa", true);
+        let get = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).map(String::as_str);
+        assert_eq!(get("802-11-wireless.mode"), Some("ap"));
+        assert_eq!(get("802-11-wireless.band"), Some("bg"));
+        assert_eq!(get("802-11-wireless.channel"), Some(hotspot_channel("SMHUB-12CD")));
+        assert_eq!(get("ipv4.method"), Some("shared"));
+        assert_eq!(get("ipv6.method"), Some("disabled"));
+        assert_eq!(get("wifi-sec.key-mgmt"), Some("wpa-psk"));
+        assert_eq!((get("wifi-sec.proto"), get("wifi-sec.pairwise"), get("wifi-sec.group")), (Some("rsn"), Some("ccmp"), Some("ccmp")));
+        assert_eq!(get("ipv4.routing-rules"), Some(if HOTSPOT_REACHES_UPLINK { "" } else { HOTSPOT_RULE }));
+        assert_eq!((get("connection.autoconnect"), get("connection.autoconnect-priority")), (Some("yes"), Some("100")));
+        assert_eq!(get("802-11-wireless.ssid"), Some("SMHUB-12CD"));
+        assert_eq!(get("wifi-sec.psk"), Some("k7mq-3xtd-p9wa"));
+        assert_eq!(hotspot_args("a", "b", false).get(1).map(String::as_str), Some("no"));
+    }
+
+    fn iface(name: &str, state: &'static str, addresses: &[&str]) -> Interface {
+        Interface { name: name.into(), state, addresses: addresses.iter().map(|a| (*a).to_owned()).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn request_over_an_interface() {
+        let both = [iface("eth0", "connected", &["192.168.1.20/24"]), iface("wlan0", "connected", &["192.168.2.30/24", "fe80::1/64"])];
+        let over = |host: Option<&str>, client: Option<&str>, ifaces: &[Interface]| arrives_over("wlan0", host, client, ifaces);
+        // the browser asked for the Wi-Fi's address, with or without a port, also behind stunnel
+        assert!(over(Some("192.168.2.30"), Some("192.168.2.77"), &both));
+        assert!(over(Some("192.168.2.30:8080"), Some("127.0.0.1"), &both));
+        assert!(over(Some("[fe80::1]:443"), None, &both));
+        // the cable's address
+        assert!(!over(Some("192.168.1.20"), Some("192.168.1.77"), &both));
+        // a name: the browser's own address decides when only the Wi-Fi's network has it
+        assert!(over(Some("smhub.local"), Some("192.168.2.77"), &both));
+        assert!(!over(Some("smhub.local"), Some("192.168.1.77"), &both));
+        assert!(!over(Some("smhub.local"), Some("127.0.0.1"), &both));
+        assert!(!over(None, None, &both));
+        // both on the same network: cannot be told, counts as not
+        let same = [iface("eth0", "connected", &["192.168.1.20/24"]), iface("wlan0", "connected", &["192.168.1.30/24"])];
+        assert!(!over(Some("smhub.local"), Some("192.168.1.77"), &same));
+        assert!(over(Some("192.168.1.30"), Some("192.168.1.77"), &same));
+        // a cable that is unplugged does not count as another way
+        let unplugged = [iface("eth0", "unavailable", &["192.168.1.20/24"]), iface("wlan0", "connected", &["192.168.1.30/24"])];
+        assert!(over(Some("smhub.local"), Some("192.168.1.77"), &unplugged));
+        // a Wi-Fi that is not connected carries nothing
+        let down = [iface("wlan0", "disconnected", &[])];
+        assert!(!over(Some("192.168.1.30"), Some("192.168.1.77"), &down));
+    }
+
+    #[test]
+    fn networks() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+        assert!(in_network(ip("10.42.0.7"), "10.42.0.1/24"));
+        assert!(!in_network(ip("10.42.1.7"), "10.42.0.1/24"));
+        assert!(in_network(ip("8.8.8.8"), "10.42.0.1/0"));
+        assert!(in_network(ip("10.42.0.1"), "10.42.0.1/32"));
+        assert!(in_network(ip("fe80::abcd"), "fe80::1/64"));
+        assert!(!in_network(ip("fe80::abcd"), "10.42.0.1/24"));
+        assert!(!in_network(ip("10.42.0.7"), "10.42.0.1"));
+        assert_eq!(host_ip("10.42.0.1"), Some(ip("10.42.0.1")));
+        assert_eq!(host_ip("smhub.local:80"), None);
+    }
+
+    /// A fake root with stand-ins for `nmcli`, `dbus-send` and `dnsmasq`. The `nmcli` stand-in
+    /// writes every call to `calls`, answers the hotspot's profile from `profile`, the devices
+    /// from `devices`, the connections from `connections`, and fails to bring the hotspot up
+    /// while `up-fails` exists.
+    #[cfg(unix)]
+    fn fake_nm(name: &str) -> (Sys, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("smhub-hotspot-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap_or_default();
+        let d = root.display();
+        let nmcli = format!(
+            r#"#!/bin/sh
+echo "$*" >> '{d}/calls'
+case "$*" in
+  *"connection show smhub-hotspot") [ -f '{d}/profile' ] && cat '{d}/profile' && exit 0; echo "Error: smhub-hotspot - no such connection profile." >&2; exit 10 ;;
+  "-t -f GENERAL.DEVICE"*) cat '{d}/devices' 2>/dev/null; exit 0 ;;
+  "-t -f NAME,TYPE,AUTOCONNECT connection show") cat '{d}/connections' 2>/dev/null; exit 0 ;;
+  "-g 802-11-wireless.ssid connection show "*) echo "${{*##* }}"; exit 0 ;;
+  "-t -f DEVICE,TYPE device") printf 'eth0:ethernet\nwlan0:wifi\np2p-dev-wlan0:wifi-p2p\nlo:loopback\n'; exit 0 ;;
+  "-g WIFI-PROPERTIES.AP device show wlan0") echo yes; exit 0 ;;
+  "radio wifi") echo enabled; exit 0 ;;
+  "connection up smhub-hotspot") [ -f '{d}/up-fails' ] && {{ echo "Error: Connection activation failed: access point mode is not supported by the supplicant" >&2; exit 4; }}; exit 0 ;;
+esac
+exit 0
+"#
+        );
+        let scripts = [("nmcli", nmcli), ("dbus-send", format!("#!/bin/sh\ncat '{d}/caps'\n")), ("dnsmasq", "#!/bin/sh\n".to_owned())];
+        for (n, text) in scripts {
+            std::fs::write(bin.join(n), text).unwrap_or_default();
+            std::fs::set_permissions(bin.join(n), std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        }
+        (Sys::new(&root, Some(&bin)), root)
+    }
+
+    #[cfg(unix)]
+    fn calls(root: &std::path::Path) -> Vec<String> {
+        let t = std::fs::read_to_string(root.join("calls")).unwrap_or_default();
+        let _ = std::fs::remove_file(root.join("calls"));
+        t.lines().map(str::to_owned).collect()
+    }
+
+    #[cfg(unix)]
+    const ON_AIR: &str = "GENERAL.DEVICE:wlan0\nGENERAL.TYPE:wifi\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:smhub-hotspot\nIP4.ADDRESS[1]:10.42.0.1/24\n";
+    #[cfg(unix)]
+    const PROFILE_ON: &str = "802-11-wireless.ssid:SMHUB-12CD\n802-11-wireless-security.psk:k7mq-3xtd-p9wa\nconnection.autoconnect:yes\n";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hotspot_probe() {
+        let (sys, root) = fake_nm("probe");
+        std::fs::write(root.join("caps"), CAPS_NO_AP).unwrap_or_default();
+        assert!(sys.has_program("dnsmasq"));
+        assert!(!sys.has_program("no-such-program-here"));
+        assert!(!sys.hotspot_supported().await);
+        std::fs::write(root.join("caps"), CAPS_NO_AP.replace(r#"string "ft""#, r#"string "ap" string "ft""#)).unwrap_or_default();
+        assert!(sys.hotspot_supported().await);
+        // a supplicant that does not answer
+        let _ = std::fs::remove_file(root.join("caps"));
+        assert!(!sys.hotspot_supported().await);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hotspot_switched_on_the_first_time() -> Result<()> {
+        let (sys, root) = fake_nm("first");
+        sys.set_hotspot(&HotspotChange { enabled: Some(true), ..Default::default() }).await?;
+        let c = calls(&root);
+        let add = c.iter().find(|l| l.starts_with("connection add ")).cloned().unwrap_or_default();
+        assert!(add.starts_with("connection add type wifi ifname wlan0 con-name smhub-hotspot connection.autoconnect yes connection.autoconnect-priority 100 802-11-wireless.ssid SMHUB 802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 11 ipv4.method shared"), "{add}");
+        let psk = add.rsplit(' ').next().unwrap_or_default();
+        assert!(psk.len() == 14 && psk.matches('-').count() == 2, "{psk}");
+        assert_eq!(c.last().map(String::as_str), Some("connection up smhub-hotspot"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hotspot_that_does_not_come_up_stays_off() {
+        let (sys, root) = fake_nm("fails");
+        std::fs::write(root.join("profile"), PROFILE_ON.replace("autoconnect:yes", "autoconnect:no")).unwrap_or_default();
+        std::fs::write(root.join("up-fails"), "").unwrap_or_default();
+        let e = sys.set_hotspot(&HotspotChange { enabled: Some(true), ..Default::default() }).await.err();
+        assert_eq!(e.as_ref().map(Error::code), Some("hotspot_failed"));
+        assert!(e.is_some_and(|e| e.message().contains("not supported by the supplicant")));
+        let c = calls(&root);
+        assert!(c.iter().any(|l| l.starts_with("connection modify smhub-hotspot connection.autoconnect yes ") && l.ends_with("wifi-sec.psk k7mq-3xtd-p9wa")));
+        let n = c.len();
+        assert_eq!(&c[n - 3..], ["connection up smhub-hotspot", "connection modify smhub-hotspot connection.autoconnect no", "device set wlan0 autoconnect yes"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hotspot_switched_off_and_changed() -> Result<()> {
+        let (sys, root) = fake_nm("off");
+        std::fs::write(root.join("profile"), PROFILE_ON).unwrap_or_default();
+        std::fs::write(root.join("devices"), ON_AIR).unwrap_or_default();
+        // a new password while it runs: saved, and brought up again
+        sys.set_hotspot(&HotspotChange { password: Some("new password".into()), ..Default::default() }).await?;
+        let c = calls(&root);
+        assert!(c.iter().any(|l| l.starts_with("connection modify smhub-hotspot connection.autoconnect yes ") && l.ends_with("wifi-sec.psk new password")));
+        assert_eq!(c.last().map(String::as_str), Some("connection up smhub-hotspot"));
+        // the name stays, so does its channel; a profile from before gets it too
+        assert!(c.iter().any(|l| l.contains(" 802-11-wireless.ssid SMHUB-12CD ") && l.contains(" 802-11-wireless.channel 11 ")));
+        // a new name brings its own channel
+        sys.set_hotspot(&HotspotChange { ssid: Some("Hub 1".into()), ..Default::default() }).await?;
+        let c = calls(&root);
+        assert!(c.iter().any(|l| l.contains(" 802-11-wireless.ssid Hub 1 ") && l.contains(" 802-11-wireless.channel 6 ")), "{c:?}");
+        assert_eq!(c.last().map(String::as_str), Some("connection up smhub-hotspot"));
+        // on again with nothing changed: nothing to bring up
+        sys.set_hotspot(&HotspotChange { enabled: Some(true), ..Default::default() }).await?;
+        assert!(!calls(&root).iter().any(|l| l.starts_with("connection up")));
+        // off
+        sys.set_hotspot(&HotspotChange { enabled: Some(false), ..Default::default() }).await?;
+        let c = calls(&root);
+        let n = c.len();
+        assert!(c[n - 3].starts_with("connection modify smhub-hotspot connection.autoconnect no "));
+        assert_eq!(&c[n - 2..], ["connection down smhub-hotspot", "device set wlan0 autoconnect yes"]);
+        // off without a profile: nothing is made
+        let _ = std::fs::remove_file(root.join("profile"));
+        let _ = std::fs::remove_file(root.join("devices"));
+        sys.set_hotspot(&HotspotChange { enabled: Some(false), ..Default::default() }).await?;
+        assert_eq!(calls(&root), ["-s -t -f 802-11-wireless.ssid,802-11-wireless-security.psk,connection.autoconnect connection show smhub-hotspot"]);
+        // a bad password changes nothing
+        assert!(sys.set_hotspot(&HotspotChange { password: Some("short".into()), ..Default::default() }).await.is_err());
+        assert!(calls(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wifi_while_the_hotspot_runs() {
+        let (sys, root) = fake_nm("state");
+        std::fs::write(root.join("profile"), PROFILE_ON).unwrap_or_default();
+        std::fs::write(root.join("devices"), ON_AIR).unwrap_or_default();
+        std::fs::write(root.join("connections"), "smhub-hotspot:802-11-wireless:yes\nHome:802-11-wireless:yes\neth0:802-3-ethernet:yes\n").unwrap_or_default();
+        let w = sys.wifi().await;
+        assert_eq!(w.hotspot, Hotspot { enabled: true, active: true, ssid: "SMHUB-12CD".into(), password: Some("k7mq-3xtd-p9wa".into()), address: Some("10.42.0.1".into()) });
+        assert!(w.current.is_none());
+        assert_eq!(w.state, "disconnected");
+        assert_eq!(w.saved.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Home"]);
+        // never switched on: the default name, no password yet
+        let _ = std::fs::remove_file(root.join("profile"));
+        std::fs::write(root.join("devices"), "GENERAL.DEVICE:wlan0\nGENERAL.TYPE:wifi\nGENERAL.STATE:30 (disconnected)\n").unwrap_or_default();
+        let w = sys.wifi().await;
+        assert_eq!(w.hotspot, Hotspot { enabled: false, active: false, ssid: "SMHUB".into(), password: None, address: None });
+        // joining a network switches the hotspot off first
+        std::fs::write(root.join("profile"), PROFILE_ON).unwrap_or_default();
+        let _ = calls(&root);
+        assert!(sys.wifi_connect("Home", Some("password1"), "auto", false, &IpSettings { method: "auto".into(), ..Default::default() }).await.is_ok());
+        let c = calls(&root);
+        let off = c.iter().position(|l| l == "connection modify smhub-hotspot connection.autoconnect no");
+        let up = c.iter().position(|l| l == "connection up Home");
+        assert!(off.is_some() && off < up, "{c:?}");
+        assert!(sys.wifi_connect(HOTSPOT_NAME, Some("password1"), "auto", false, &IpSettings::default()).await.is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

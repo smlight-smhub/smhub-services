@@ -74,9 +74,10 @@ impl Sys {
         map
     }
 
-    /// The OS version (`VERSION_ID`).
-    pub fn os_version(&self) -> String {
-        self.os_release().get("version_id").cloned().unwrap_or_else(|| "0.0.0".into())
+    /// The OS version (`VERSION_ID`), or `None` when the OS does not say: then no release counts
+    /// as newer and no app as needing a newer OS.
+    pub fn os_version(&self) -> Option<String> {
+        self.os_release().get("version_id").filter(|v| !v.is_empty()).cloned()
     }
 
     /// The hostname from `/etc/hostname`, else the kernel's.
@@ -92,6 +93,38 @@ impl Sys {
             .ok()
             .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
             .unwrap_or(0.0)
+    }
+
+    /// Whether the daemon already started during this boot: the marker `/run/smhubd-started`
+    /// (tmpfs, gone at power-off) existed. Writes the marker either way.
+    pub fn boot_marker(&self) -> bool {
+        let marker = self.p("/run/smhubd-started");
+        let existed = marker.exists();
+        if let Err(e) = std::fs::write(&marker, "") {
+            tracing::debug!("{}: {e}", marker.display());
+        }
+        existed
+    }
+
+    /// The kernel's id of this boot (`/proc/sys/kernel/random/boot_id`), new at every boot.
+    pub fn boot_id(&self) -> Option<String> {
+        fsx::read_trim(&self.p("/proc/sys/kernel/random/boot_id"))
+    }
+
+    /// OpenRC's runlevel while it changes (`/run/openrc/softlevel`): `reboot` or `shutdown`
+    /// while the OS goes down, else the runlevel it runs (`default`).
+    pub fn softlevel(&self) -> Option<String> {
+        fsx::read_trim(&self.p("/run/openrc/softlevel"))
+    }
+
+    /// Seconds since OpenRC marked a service started (the age of `/run/openrc/started/NAME`),
+    /// by the wall clock; `None` when it is not marked.
+    pub fn started_since(&self, service: &str) -> Option<f64> {
+        let made = std::fs::symlink_metadata(self.p(&format!("/run/openrc/started/{service}"))).ok()?.modified().ok()?;
+        Some(match std::time::SystemTime::now().duration_since(made) {
+            Ok(d) => d.as_secs_f64(),
+            Err(e) => -e.duration().as_secs_f64(),
+        })
     }
 
     /// Reboot, the way the old backend did (`reboot`).
@@ -131,6 +164,23 @@ impl Sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn os_version_from_os_release() {
+        let root = std::env::temp_dir().join(format!("smhub-os-release-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etc")).unwrap_or_default();
+        let sys = Sys::new(&root, None);
+        assert_eq!(sys.os_version(), None, "no file");
+        let file = root.join("etc/os-release");
+        std::fs::write(&file, "NAME=\"SMHUB OS\"\nVERSION_ID=1.0.2\n").unwrap_or_default();
+        assert_eq!(sys.os_version().as_deref(), Some("1.0.2"));
+        std::fs::write(&file, "NAME=\"SMHUB OS\"\nVERSION_ID=\"\"\n").unwrap_or_default();
+        assert_eq!(sys.os_version(), None, "empty");
+        std::fs::write(&file, "NAME=\"SMHUB OS\"\n").unwrap_or_default();
+        assert_eq!(sys.os_version(), None, "missing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn v1_header() {

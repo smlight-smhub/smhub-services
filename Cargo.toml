@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "2.0.3"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -27,7 +27,7 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
-nix = { version = "0.31", default-features = false, features = ["fs", "term", "process", "signal", "socket", "user", "ioctl", "net", "uio"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "term", "process", "signal", "socket", "user", "ioctl", "net", "uio", "feature"] }
 inotify = { version = "0.11", default-features = false, features = ["stream"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "ansi"] }

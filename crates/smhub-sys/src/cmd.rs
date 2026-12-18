@@ -61,6 +61,22 @@ impl Sys {
         c
     }
 
+    /// Whether a program is on the daemon's PATH, as a file that may be run.
+    pub fn has_program(&self, name: &str) -> bool {
+        self.path_env.split(':').filter(|d| !d.is_empty()).any(|d| {
+            let p = std::path::Path::new(d).join(name);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                p.is_file()
+            }
+        })
+    }
+
     /// Run a command and capture its output. Errors only when it cannot be started or exceeds
     /// the time limit; a non-zero exit status is returned in `Output::code`.
     pub async fn exec(&self, prog: &str, args: &[&str], limit: Duration) -> Result<Output> {

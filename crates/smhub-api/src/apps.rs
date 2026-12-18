@@ -49,7 +49,7 @@ fn system_registry() -> (Vec<ConfigSourceRow>, Vec<ConfigSettingRow>) {
         set("persistence_location", "mosquitto", "persistence_location", "/var/lib/mosquitto/"),
         set("log_dest", "mosquitto", "log_dest", "file /var/log/mosquitto.log"),
         set("password_file", "mosquitto", "password_file", "/var/lib/mosquitto/passwd"),
-        set("allow_anonymous", "mosquitto", "allow_anonymous", "false"),
+        set("allow_anonymous", "mosquitto", "allow_anonymous", "true"),
         set("remote_connection", "mosquitto", "connection", ""),
         set("remote_address", "mosquitto", "address", ""),
         set("remote_username", "mosquitto", "remote_username", ""),
@@ -120,10 +120,14 @@ pub async fn sync(hub: &AppState, only: Option<String>) -> Result<()> {
     let model = sys.model().clone();
     let usb_ports = sys.usb_serial_ports();
     let (sys_sources, sys_settings) = system_registry();
-    hub.store
+    let is_nano = model.model.starts_with("nano");
+    let model_name = model.model.clone();
+    // (app, app id, database corrected) for the Nano serial port check of the config files
+    let serial_apps: Vec<(String, i64, bool)> = hub.store
         .run(move |db| {
+            let mut serial_apps = Vec::new();
             if only.is_none() && db.meta("apps_fingerprint")?.as_deref() == Some(fingerprint.as_str()) {
-                return Ok(());
+                return Ok(serial_apps);
             }
             // like the old backend: a row for every package in the feed indexes, none for
             // packages that are only installed (OS packages, files installed by hand)
@@ -199,21 +203,31 @@ pub async fn sync(hub: &AppState, only: Option<String>) -> Result<()> {
                         }
                     }
                 }
-                if (name == "zigbee2mqtt" || name == "openthread") && model.model.starts_with("nano") {
+                if (name == "zigbee2mqtt" || name == "openthread") && is_nano {
+                    // like the old backend: the app's setting, its registry rows and (after the
+                    // database) its config file
+                    let mut fixed = false;
                     let s = db.app_settings(row.id)?;
-                    if let Some(port) = s.get("serial_port") {
-                        let only_s1 = !model.model.starts_with("nanomr");
-                        let bad = if port.starts_with("/dev/ttyS") {
-                            if only_s1 { port != "/dev/ttyS1" } else { port != "/dev/ttyS1" && port != "/dev/ttyS2" }
-                        } else {
-                            !(port.starts_with("/dev/ttyUSB") || port.starts_with("/dev/serial/by-id/"))
-                        };
-                        if bad {
-                            db.save_app_settings(row.id, &[("serial_port".into(), "/dev/ttyS1".into())])?;
+                    if s.get("serial_port").is_some_and(|p| serial_port_bad(p, &model.model)) {
+                        db.save_app_settings(row.id, &[("serial_port".into(), NANO_SERIAL_PORT.into())])?;
+                        fixed = true;
+                    }
+                    for c in db.config_settings()? {
+                        if c.app_id == Some(row.id) && c.name == "serial_port" && c.value.as_deref().is_some_and(|p| serial_port_bad(p, &model.model)) {
+                            db.upsert_config_setting(&ConfigSettingRow { value: Some(NANO_SERIAL_PORT.into()), ..c })?;
+                            fixed = true;
                         }
                     }
+                    serial_apps.push((name.clone(), row.id, fixed));
                 }
                 let _ = &usb_ports;
+            }
+            // a package that no feed lists any more is not in the loop above: once it is removed
+            // its row must not stay "installed" (it would keep its HTTPS entry)
+            for r in db.apps()? {
+                if r.installed && !installed.contains_key(&r.key) && only.as_ref().is_none_or(|o| *o == r.key) {
+                    db.update_app(&r.key, &AppUpdate { installed: Some(false), ..Default::default() })?;
+                }
             }
             if only.is_none() {
                 for s in &sys_sources {
@@ -224,9 +238,67 @@ pub async fn sync(hub: &AppState, only: Option<String>) -> Result<()> {
                 }
                 db.set_meta("apps_fingerprint", &fingerprint)?;
             }
-            Ok(())
+            Ok(serial_apps)
         })
-        .await
+        .await?;
+    for (name, id, db_fixed) in serial_apps {
+        let registry = registry_for(hub, &name, id).await?;
+        if let Err(e) = fix_serial_port_file(&hub.sys, &model_name, &registry, db_fixed) {
+            tracing::warn!("{name}: could not correct serial_port in its config file: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// At start: give back the apps' settings files that 2.0.3 left to root when it saved them, so the
+/// app can read its file at its next start.
+pub async fn repair_config_owners(hub: &AppState) -> Result<()> {
+    let sources = hub.store.run(|db| db.config_sources()).await?;
+    for s in sources.into_iter().filter(|s| s.app_id.is_some()) {
+        let src = Source { name: s.name, provider: s.provider, path: s.path, params: s.params };
+        match hub.sys.repair_config_owner(&src) {
+            Ok(true) => tracing::info!("{}: {} given back to its folder's owner", src.name, src.path),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("{}: {e}", src.name),
+        }
+    }
+    Ok(())
+}
+
+/// The serial port a Nano's apps fall back to.
+const NANO_SERIAL_PORT: &str = "/dev/ttyS1";
+
+/// Whether a serial port is not usable on this Nano model (old `_serial_port_needs_correction`):
+/// the internal ports are /dev/ttyS1 (and /dev/ttyS2 on a NanoMR); USB adapters are fine.
+fn serial_port_bad(port: &str, model: &str) -> bool {
+    if port.starts_with("/dev/ttyS") {
+        if model.starts_with("nanomr") { port != "/dev/ttyS1" && port != "/dev/ttyS2" } else { port != NANO_SERIAL_PORT }
+    } else {
+        !(port.starts_with("/dev/ttyUSB") || port.starts_with("/dev/serial/by-id/"))
+    }
+}
+
+/// Put the Nano serial port into the app's existing config files where they hold one that is not
+/// usable, or none after the database was corrected (old provider repair). A valid port stays; a
+/// missing file is left for the app to create. Returns whether a file was written.
+fn fix_serial_port_file(sys: &smhub_sys::Sys, model: &str, registry: &[(Source, Vec<Setting>)], db_fixed: bool) -> Result<bool> {
+    let mut wrote = false;
+    for (src, sets) in registry {
+        if !sets.iter().any(|s| s.name == "serial_port") || !sys.p(&src.path).is_file() {
+            continue; // no file yet: the app writes its own defaults at first start
+        }
+        let current = sys.read_config(src, sets).remove("serial_port");
+        let write = match current.as_ref() {
+            Some(Value::String(p)) => serial_port_bad(p, model),
+            Some(_) => true,
+            None => db_fixed,
+        };
+        if write {
+            sys.write_config(src, sets, &[("serial_port".into(), Value::String(NANO_SERIAL_PORT.into()))])?;
+            wrote = true;
+        }
+    }
+    Ok(wrote)
 }
 
 /// Bring stunnel's entries in line with the apps.
@@ -248,7 +320,8 @@ struct Ctx {
     rows: BTreeMap<String, AppRow>,
     services: Snapshot,
     https: BTreeMap<String, u32>,
-    os_version: String,
+    /// `None` when the OS does not say its version: no app counts as needing a newer one.
+    os_version: Option<String>,
 }
 
 async fn ctx(hub: &AppState) -> Result<Ctx> {
@@ -275,6 +348,23 @@ fn web_of(c: &Ctx, name: &str, schema: Option<&Value>) -> Value {
     }
 }
 
+/// A feed's `Homepage:` only when it is an `http:` or `https:` address with a host: anything
+/// else (`javascript:`, `data:`, a bare word) never reaches a link in the UI.
+fn web_link(s: &str) -> Option<String> {
+    let s = s.trim();
+    let lower = s.get(..8).unwrap_or(s).to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &s[8..]
+    } else if lower.starts_with("http://") {
+        &s[7..]
+    } else {
+        return None;
+    };
+    let host_ok = rest.split(['/', '?', '#']).next().is_some_and(|h| !h.is_empty() && !h.contains('@'));
+    let clean = s.len() <= 2048 && !s.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>');
+    (host_ok && clean).then(|| s.to_owned())
+}
+
 fn summary(hub: &AppState, c: &Ctx, p: &Package) -> Value {
     let schema = if p.version.is_some() { hub.sys.package_schema(&p.package) } else { None };
     let row = c.rows.get(&p.package);
@@ -287,7 +377,11 @@ fn summary(hub: &AppState, c: &Ctx, p: &Package) -> Value {
         None
     };
     let update = p.version.as_deref().is_some_and(|v| compare_versions(&p.latest_version, v) > 0);
-    let compatible = p.required_os.as_deref().is_none_or(|r| smhub_sys::updates::os_version_cmp(&c.os_version, r) != std::cmp::Ordering::Less);
+    let older = |v: &str, r: &str| smhub_sys::updates::os_version_cmp(v, r) == std::cmp::Ordering::Less;
+    let compatible = match (c.os_version.as_deref(), p.required_os.as_deref()) {
+        (Some(v), Some(r)) => !older(v, r),
+        _ => true,
+    };
     let icon = (p.version.is_some() && hub.sys.package_icon(&p.package, "icon").is_some()).then(|| format!("/api/v2/apps/{}/icon", p.package));
     json!({
         "name": p.package,
@@ -299,11 +393,12 @@ fn summary(hub: &AppState, c: &Ctx, p: &Package) -> Value {
         "update_available": update,
         "state": state,
         "is_service": is_service,
+        "service": is_service.then_some(&svc),
         "autostart": p.version.is_some() && hub.sys.package_autostart(&p.package),
         "sidebar": row.map(|r| r.show_in_sidebar).unwrap_or(true),
         "web": web_of(c, &p.package, schema.as_ref()),
         "icon": icon,
-        "homepage": p.homepage,
+        "homepage": p.homepage.as_deref().and_then(web_link),
         "size": p.size,
         "required_os": p.required_os,
         "compatible": compatible,
@@ -403,6 +498,15 @@ pub fn form(name: &str, schema: &Value, model: &str, usb_ports: &[String]) -> Ve
             if let Some(x) = v.get(k) {
                 obj.insert(k.into(), x.clone());
             }
+        }
+        // hints the old form honoured: shown or checked by the UI; the length also here
+        for (from, to) in [("placeholder", "placeholder"), ("pattern_message", "pattern_message"), ("hiddenBy", "hidden_by")] {
+            if let Some(x) = v.get(from).filter(|x| x.is_string()) {
+                obj.insert(to.into(), x.clone());
+            }
+        }
+        if let Some(n) = int_of(v.get("maxLength")).filter(|n| *n > 0) {
+            obj.insert("max_length".into(), Value::from(n));
         }
         if let Some(d) = v.get("data_description").or_else(|| v.get("description")) {
             obj.insert("description".into(), d.clone());
@@ -511,6 +615,11 @@ fn coerce(field: &Value, v: &Value) -> Result<Value> {
             if s.len() > 1024 || s.contains(['\n', '\r']) && t == "password" {
                 return Err(bad("is too long or has line breaks"));
             }
+            if let Some(max) = field.get("max_length").and_then(Value::as_u64) {
+                if s.chars().count() as u64 > max {
+                    return Err(bad(&format!("must be at most {max} characters")));
+                }
+            }
             Value::String(s)
         }
     };
@@ -597,7 +706,14 @@ pub async fn detail(hub: &AppState, name: &str) -> Result<Value> {
     }
     let data_dirs = schema.as_ref().map(smhub_sys::backups::data_dirs).unwrap_or_default();
     let watchdog = schema.as_ref().and_then(|sc| sc.pointer("/system/watchdog")).map(|_| hub.sys.package_flag(name, "watchdog"));
-    let can_reset = schema.as_ref().is_some_and(|sc| sc.pointer("/system/config_reset/default").and_then(Value::as_bool).unwrap_or(false) || sc.pointer("/system/data_dir").is_some());
+    let can_reset = schema.as_ref().is_some_and(|sc| resettable(name, sc));
+    // whether the app's web page answers yet: only here, never in the live list
+    let web_port = s.pointer("/web/port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok());
+    let up = pkg.version.is_some() && (s["is_service"] != true || s["state"] == "started");
+    let listening = match web_port {
+        Some(p) if up => Some(hub.sys.port_listening(p).await),
+        _ => None,
+    };
     let mut extras = Vec::new();
     if name == "tailscale" {
         extras.push("tailscale");
@@ -615,6 +731,7 @@ pub async fn detail(hub: &AppState, name: &str) -> Result<Value> {
         o.insert("has_changelog".into(), Value::Bool(hub.sys.package_changelog(name).is_some()));
         o.insert("log".into(), json!(pkg.version.as_ref().map(|_| smhub_sys::logs::log_for_package(name))));
         o.insert("extras".into(), json!(extras));
+        o.insert("listening".into(), json!(listening));
     }
     Ok(s)
 }
@@ -651,12 +768,27 @@ pub async fn save_settings(hub: &AppState, name: &str, body: Map<String, Value>)
         if f["type"] == "password" && (v.is_null() || v.as_str() == Some("")) {
             continue;
         }
+        // an optional number left empty: the stored value goes, the default applies again
+        if (f["type"] == "integer" || f["type"] == "number") && f["required"] != true && (v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty())) {
+            typed_values.push((k.clone(), Value::Null));
+            continue;
+        }
         typed_values.push((k.clone(), coerce(f, v)?));
     }
     let db_values: Vec<(String, String)> = typed_values
         .iter()
-        .map(|(k, v)| (k.clone(), if v.is_array() { v.to_string() } else { saved_text(v) }))
+        .map(|(k, v)| {
+            let text = match v {
+                Value::Null => by_key.get(k).and_then(|f| f.get("default")).map(default_text).unwrap_or_default(),
+                v if v.is_array() => v.to_string(),
+                v => saved_text(v),
+            };
+            (k.clone(), text)
+        })
         .collect();
+    // in the app's files an empty value removes the key
+    let typed_values: Vec<(String, Value)> =
+        typed_values.into_iter().map(|(k, v)| if v.is_null() { (k, Value::String(String::new())) } else { (k, v) }).collect();
     let id = row.id;
     hub.store.run(move |db| db.save_app_settings(id, &db_values)).await?;
     let mut registry = registry_for(hub, name, row.id).await?;
@@ -706,13 +838,29 @@ pub async fn service(hub: &AppState, name: &str, action: &str) -> Result<()> {
     hub.sys.service_action(&svc, action).await
 }
 
-/// Reset an app's configuration (old `reset_config`): its settings rows, its data folder and
-/// its post-install script; the service is stopped and started around it if it ran.
+/// Whether an app may be reset: its package asks for it (`system.config_reset.default: true`,
+/// 1.x's rule; Zigbee2MQTT and Node-RED) and it is not part of the hub.
+pub fn resettable(name: &str, schema: &Value) -> bool {
+    !SYSTEM_PACKAGES.contains(&name) && schema.pointer("/system/config_reset/default").and_then(Value::as_bool) == Some(true)
+}
+
+/// Reset an app (old `reset_config`): its settings rows, its data folders and its post-install
+/// script; the service is stopped and started around it if it ran. Only for apps whose package
+/// asks for it ([`resettable`]); any other is refused before anything is stopped or deleted.
+/// Whether the app starts with the hub is the user's choice, not a setting of the app: the
+/// post-install script registers the service for boot again, so the choice is put back after it.
 pub async fn reset(hub: &AppState, name: &str) -> Result<()> {
     check_package(name)?;
+    if !hub.sys.installed_packages().contains_key(name) {
+        return Err(Error::not_found("the app is not installed"));
+    }
     let schema = hub.sys.package_schema(name).ok_or_else(|| Error::not_found("this app has no settings"))?;
+    if !resettable(name, &schema) {
+        return Err(Error::Forbidden("this app can't be reset".into()));
+    }
     let svc = service_for_package(Some(&schema), name);
     let was_running = hub.sys.services().await.get(&svc).is_some_and(|s| *s == smhub_sys::services::State::Started);
+    let at_boot = hub.sys.package_autostart(name);
     if was_running {
         let _ = hub.sys.service_action(&svc, "stop").await;
     }
@@ -730,11 +878,11 @@ pub async fn reset(hub: &AppState, name: &str) -> Result<()> {
         })
         .await?;
     let result = async {
-        if let Some(dir) = schema.pointer("/system/data_dir/default").and_then(Value::as_str) {
-            let p = hub.sys.p(dir);
-            if p.is_dir() {
-                std::fs::remove_dir_all(&p)?;
-            }
+        let dirs = smhub_sys::backups::data_dirs(&schema);
+        if !dirs.is_empty() {
+            let sys = hub.sys.clone();
+            // a large folder takes a while to delete: not on the async runtime
+            tokio::task::spawn_blocking(move || sys.remove_data_dirs(&dirs)).await.map_err(|e| Error::internal(e.to_string()))??;
             let post = hub.sys.package_info_file(name, "postinst");
             if post.exists() {
                 let out = hub.sys.exec(&post.to_string_lossy(), &[], std::time::Duration::from_secs(300)).await?;
@@ -746,11 +894,50 @@ pub async fn reset(hub: &AppState, name: &str) -> Result<()> {
         Ok(())
     }
     .await;
+    if hub.sys.package_autostart(name) != at_boot {
+        if let Err(e) = hub.sys.set_package_autostart(name, at_boot).await {
+            tracing::warn!("app reset: cannot put back whether {name} starts with the hub: {e}");
+        }
+    }
     sync(hub, Some(name.to_owned())).await?;
     if was_running {
         let _ = hub.sys.service_action(&svc, "start").await;
     }
     result
+}
+
+/// What an install or upgrade is expected to change: (package, installed version, offered
+/// version). `name` is the package of an install or upgrade; `None` means every update.
+pub fn offered(hub: &AppState, name: Option<&str>) -> Vec<(String, Option<String>, String)> {
+    let mut out = Vec::new();
+    for p in hub.sys.packages() {
+        let wanted = match name {
+            Some(n) => p.package == n,
+            None => p.version.is_some(),
+        };
+        let newer = p.version.as_deref().is_none_or(|v| compare_versions(&p.latest_version, v) > 0);
+        if wanted && newer {
+            out.push((p.package, p.version, p.latest_version));
+        }
+    }
+    out
+}
+
+/// After opkg answered success: every package it was to install or upgrade must have changed.
+/// opkg exits 0 when it has nothing to do, for example when the offered version is not in any
+/// feed it reads.
+pub fn check_changed(installed: &BTreeMap<String, String>, offered: &[(String, Option<String>, String)]) -> Result<()> {
+    let mut stuck = Vec::new();
+    for (name, before, version) in offered {
+        let now = installed.get(name);
+        if now.is_none() || now == before.as_ref() {
+            stuck.push(match before {
+                Some(b) => format!("{name} is still at {b} (offered: {version})"),
+                None => format!("{name} was not installed (offered: {version})"),
+            });
+        }
+    }
+    if stuck.is_empty() { Ok(()) } else { Err(Error::internal(format!("opkg reported success, but {}; see {}", stuck.join("; "), smhub_sys::packages::OPKG_LOG))) }
 }
 
 /// After opkg changed packages: rows, stunnel, and listeners.
@@ -785,5 +972,249 @@ mod tests {
         assert_eq!(ro("enabled"), Some(true));
         assert_eq!(ro("S0_Legacy_key"), Some(true));
         assert_eq!(ro("port"), Some(false));
+    }
+
+    /// A hub under a fresh temp directory with these installed packages (name, schema).
+    fn hub_with(tag: &str, pkgs: &[(&str, Value)]) -> Result<(std::path::PathBuf, AppState)> {
+        hub_in(tag, pkgs, false)
+    }
+
+    /// The same; with `stand_ins` the hub looks for OS commands in `<root>/bin` first.
+    fn hub_in(tag: &str, pkgs: &[(&str, Value)], stand_ins: bool) -> Result<(std::path::PathBuf, AppState)> {
+        let root = std::env::temp_dir().join(format!("smhub-apps-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let info = root.join("var/lib/opkg/info");
+        std::fs::create_dir_all(&info)?;
+        let mut status = String::new();
+        for (name, schema) in pkgs {
+            status.push_str(&format!("Package: {name}\nVersion: 1.0.0-1\nStatus: install ok installed\n\n"));
+            std::fs::write(info.join(format!("{name}.schema.json")), schema.to_string())?;
+        }
+        std::fs::write(root.join("var/lib/opkg/status"), status)?;
+        let up = smhub_store::Upgrade { zigbee_adapter: "zstack", rtos_key: "" };
+        let store = smhub_store::Store::open(&root.join("backend.db"), &root.join("smhubd.db"), &up)?;
+        let bin = root.join("bin");
+        if stand_ins {
+            std::fs::create_dir_all(&bin)?;
+        }
+        let sys = std::sync::Arc::new(smhub_sys::Sys::new(&root, stand_ins.then_some(bin.as_path())));
+        let hub = crate::state::Hub::new(sys, store, crate::state::Config { version: "test".into(), upload_dir: root.join("up") });
+        Ok((root, hub))
+    }
+
+    /// Write an executable shell script.
+    fn script(path: &std::path::Path, text: &str) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{text}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    /// The post-install script of a package registers its service for boot, as the packages'
+    /// own scripts do; a reset runs it, and must leave the user's choice as it was.
+    #[tokio::test]
+    async fn reset_keeps_whether_the_app_starts_with_the_hub() -> Result<()> {
+        let pkgs = [("zigbee2mqtt", json!({ "system": { "config_reset": { "default": true }, "data_dir": { "default": "/opt/zigbee2mqtt/data" } } }))];
+        let (root, hub) = hub_in("reset-boot", &pkgs, true)?;
+        let r = root.display();
+        let at_boot = root.join("etc/runlevels/default/zigbee2mqtt");
+        std::fs::create_dir_all(root.join("etc/init.d"))?;
+        std::fs::create_dir_all(root.join("etc/runlevels/default"))?;
+        std::fs::write(root.join("etc/init.d/zigbee2mqtt"), "")?;
+        script(&root.join("bin/rc-update"), &format!("case \"$1\" in add) : > {r}/etc/runlevels/default/$2 ;; del) rm -f {r}/etc/runlevels/default/$2 ;; esac"))?;
+        script(&root.join("var/lib/opkg/info/zigbee2mqtt.postinst"), &format!(": > {r}/etc/runlevels/default/zigbee2mqtt"))?;
+        // off before: the script turns it on, the reset turns it off again
+        std::fs::create_dir_all(root.join("opt/zigbee2mqtt/data"))?;
+        reset(&hub, "zigbee2mqtt").await?;
+        assert!(!at_boot.exists());
+        // on before: it stays on
+        std::fs::create_dir_all(root.join("opt/zigbee2mqtt/data"))?;
+        std::fs::write(&at_boot, "")?;
+        reset(&hub, "zigbee2mqtt").await?;
+        assert!(at_boot.exists());
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A package that no feed lists and that is no longer installed: its row is not left
+    /// "installed" (it would keep its HTTPS entry).
+    #[tokio::test]
+    async fn a_removed_package_in_no_feed_is_not_installed() -> Result<()> {
+        let (root, hub) = hub_with("gone", &[("zigbee2mqtt", json!({ "system": {} }))])?;
+        hub.store.run(|db| db.create_app("ghost", None, "1.0.0-1", true).map(|_| ())).await?;
+        hub.store.run(|db| db.create_app("zigbee2mqtt", None, "1.0.0-1", true).map(|_| ())).await?;
+        sync(&hub, None).await?;
+        let rows = hub.store.run(|db| db.apps()).await?;
+        let installed = |k: &str| rows.iter().find(|r| r.key == k).map(|r| r.installed);
+        assert_eq!(installed("ghost"), Some(false));
+        assert_eq!(installed("zigbee2mqtt"), Some(true));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn only_apps_that_ask_for_it_can_be_reset() {
+        let opt_in = json!({ "system": { "config_reset": { "default": true }, "data_dir": { "default": "/opt/z/data" } } });
+        let data_only = json!({ "system": { "data_dir": { "default": "/opt/z/data" } } });
+        let opt_out = json!({ "system": { "config_reset": { "default": false }, "data_dir": { "default": "/opt/z/data" } } });
+        assert!(resettable("zigbee2mqtt", &opt_in));
+        assert!(!resettable("zwavejsui", &data_only));
+        assert!(!resettable("zwavejsui", &opt_out));
+        assert!(!resettable("smhub-services", &opt_in));
+    }
+
+    #[tokio::test]
+    async fn reset_keeps_the_data_of_apps_that_do_not_ask_for_it() -> Result<()> {
+        let pkgs = [
+            ("zwavejsui", json!({ "system": { "data_dir": { "default": "/opt/zwavejsui/store" } } })),
+            ("smhub-services", json!({ "system": { "config_reset": { "default": true }, "data_dir": { "default": "/opt/smhub-services/config" } } })),
+            ("zigbee2mqtt", json!({ "system": { "config_reset": { "default": true }, "data_dir": { "default": "/opt/zigbee2mqtt/data" } } })),
+        ];
+        let (root, hub) = hub_with("reset", &pkgs)?;
+        for d in ["opt/zwavejsui/store", "opt/smhub-services/config", "opt/zigbee2mqtt/data"] {
+            std::fs::create_dir_all(root.join(d))?;
+            std::fs::write(root.join(d).join("keep"), "x")?;
+        }
+        // a package with only a data folder: refused, the folder stays, and detail says so
+        assert!(matches!(reset(&hub, "zwavejsui").await, Err(Error::Forbidden(_))));
+        assert!(root.join("opt/zwavejsui/store/keep").is_file());
+        // the hub's own package: refused even though its schema asks for it
+        assert!(matches!(reset(&hub, "smhub-services").await, Err(Error::Forbidden(_))));
+        assert!(root.join("opt/smhub-services/config/keep").is_file());
+        // an app that is not installed
+        assert!(matches!(reset(&hub, "nodered").await, Err(Error::NotFound(_))));
+        // an app that asks for it: its data folder is deleted
+        reset(&hub, "zigbee2mqtt").await?;
+        assert!(!root.join("opt/zigbee2mqtt/data").exists());
+        assert!(root.join("opt/zwavejsui/store/keep").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn an_install_or_upgrade_that_changed_nothing_fails() {
+        let offered = vec![("zigbee2mqtt".to_owned(), Some("1.0.0-1".to_owned()), "2.0.0-1".to_owned()), ("nodered".to_owned(), None, "4.0.0-1".to_owned())];
+        let mut installed = BTreeMap::new();
+        installed.insert("zigbee2mqtt".to_owned(), "1.0.0-1".to_owned());
+        let e = check_changed(&installed, &offered).err().map(|e| e.message().to_owned()).unwrap_or_default();
+        assert!(e.contains("zigbee2mqtt is still at 1.0.0-1") && e.contains("nodered was not installed"));
+        installed.insert("zigbee2mqtt".to_owned(), "2.0.0-1".to_owned());
+        installed.insert("nodered".to_owned(), "4.0.0-1".to_owned());
+        assert!(check_changed(&installed, &offered).is_ok());
+        // nothing was offered (all up to date): nothing to check
+        assert!(check_changed(&BTreeMap::new(), &[]).is_ok());
+    }
+
+    #[test]
+    fn only_web_addresses_become_homepage_links() {
+        assert_eq!(web_link("https://www.zigbee2mqtt.io/").as_deref(), Some("https://www.zigbee2mqtt.io/"));
+        assert_eq!(web_link(" HTTP://example.com/x?y=1 ").as_deref(), Some("HTTP://example.com/x?y=1"));
+        for bad in ["javascript:alert(1)", "data:text/html,x", "//example.com", "example.com", "https://", "http:///x", "https://a b.com", "https://user@evil.example", "ftp://example.com", ""] {
+            assert_eq!(web_link(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn form_hints_reach_the_form_and_the_length_is_enforced() {
+        let schema = json!({ "config": {
+            "ha_discovery_topic": { "type": "string", "default": "", "placeholder": "homeassistant", "hiddenBy": "ha_enabled", "maxLength": 8, "pattern": "[a-z/]+", "pattern_message": "lower case only" }
+        }});
+        let f = form("zigbee2mqtt", &schema, "essential", &[]);
+        let field = &f[0];
+        assert_eq!(field["placeholder"], "homeassistant");
+        assert_eq!(field["hidden_by"], "ha_enabled");
+        assert_eq!(field["max_length"], 8);
+        assert_eq!(field["pattern_message"], "lower case only");
+        assert!(coerce(field, &json!("12345678")).is_ok());
+        assert!(coerce(field, &json!("123456789")).is_err());
+        // characters, not bytes
+        assert!(coerce(field, &json!("äöüäöüäö")).is_ok());
+        // the pattern is a hint for the UI only: the daemon has no regex engine
+        assert!(coerce(field, &json!("UPPER")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_optional_number_can_be_emptied() -> Result<()> {
+        let schema = json!({ "config": {
+            "port": { "type": "integer", "default": 8080, "path": "frontend.port" },
+            "baud": { "type": "integer", "required": true, "default": 115200, "path": "serial.baud" }
+        }, "system": { "config_sources": [ { "name": "app", "provider": "yaml", "path": "/opt/app/configuration.yaml" } ] } });
+        let (root, hub) = hub_with("emptynum", &[("app", schema)])?;
+        std::fs::create_dir_all(root.join("opt/app"))?;
+        std::fs::write(root.join("opt/app/configuration.yaml"), "frontend:\n  port: 9000\nserial:\n  baud: 9600\n")?;
+        std::fs::create_dir_all(root.join("var/lib/opkg/lists"))?;
+        std::fs::write(root.join("var/lib/opkg/lists/feed"), "Package: app\nVersion: 1.0.0-1\n")?;
+        sync(&hub, Some("app".into())).await?;
+        let mut body = Map::new();
+        body.insert("port".into(), Value::Null);
+        save_settings(&hub, "app", body).await?;
+        let text = std::fs::read_to_string(root.join("opt/app/configuration.yaml"))?;
+        assert!(!text.contains("port") && text.contains("9600"), "{text}");
+        assert_eq!(detail(&hub, "app").await?["settings"]["port"], 8080);
+        // a required number still needs one
+        let mut body = Map::new();
+        body.insert("baud".into(), Value::Null);
+        assert!(save_settings(&hub, "app", body).await.is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn nano_serial_ports() {
+        assert!(!serial_port_bad("/dev/ttyS1", "nano"));
+        assert!(serial_port_bad("/dev/ttyS2", "nano"));
+        assert!(!serial_port_bad("/dev/ttyS2", "nanomr"));
+        assert!(serial_port_bad("/dev/ttyS3", "nanomr"));
+        assert!(!serial_port_bad("/dev/ttyUSB0", "nano"));
+        assert!(!serial_port_bad("/dev/serial/by-id/usb-x", "nano"));
+        assert!(serial_port_bad("", "nano"));
+    }
+
+    #[test]
+    fn nano_serial_port_reaches_the_config_file() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("smhub-apps-serial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("opt/z2m");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::internal(e.to_string()))?;
+        let file = dir.join("configuration.yaml");
+        let sys = smhub_sys::Sys::new(&root, None);
+        let registry = vec![(
+            Source { name: "zigbee2mqtt".into(), provider: "yaml".into(), path: "/opt/z2m/configuration.yaml".into(), params: None },
+            vec![Setting { name: "serial_port".into(), path: "serial.port".into() }],
+        )];
+        let port = |_: &std::path::Path| -> Option<String> {
+            let (src, sets) = &registry[0];
+            sys.read_config(src, sets).get("serial_port").and_then(Value::as_str).map(str::to_owned)
+        };
+        let write = |t: &str| std::fs::write(&file, t).map_err(|e| Error::internal(e.to_string()));
+
+        // a wrong internal port is corrected, the rest of the file stays
+        write("serial:\n  port: /dev/ttyS3\n  adapter: zstack\nmqtt:\n  server: mqtt://localhost\n")?;
+        assert!(fix_serial_port_file(&sys, "nano", &registry, false)?);
+        assert_eq!(port(&file).as_deref(), Some("/dev/ttyS1"));
+        let t = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(t.contains("zstack") && t.contains("mqtt://localhost"));
+
+        // a usable port is not written, not even after the database was corrected
+        for ok in ["/dev/ttyS1", "/dev/ttyUSB0"] {
+            write(&format!("serial:\n  port: {ok}\n"))?;
+            assert!(!fix_serial_port_file(&sys, "nano", &registry, true)?);
+            assert_eq!(port(&file).as_deref(), Some(ok));
+        }
+        // a NanoMR may use /dev/ttyS2
+        write("serial:\n  port: /dev/ttyS2\n")?;
+        assert!(!fix_serial_port_file(&sys, "nanomr", &registry, false)?);
+        assert!(fix_serial_port_file(&sys, "nano", &registry, false)?);
+        assert_eq!(port(&file).as_deref(), Some("/dev/ttyS1"));
+
+        // no port in the file: written only when the database was corrected
+        write("serial:\n  adapter: zstack\n")?;
+        assert!(!fix_serial_port_file(&sys, "nano", &registry, false)?);
+        assert_eq!(port(&file), None);
+        assert!(fix_serial_port_file(&sys, "nano", &registry, true)?);
+        assert_eq!(port(&file).as_deref(), Some("/dev/ttyS1"));
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 }

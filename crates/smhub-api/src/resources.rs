@@ -1,9 +1,10 @@
 //! The state of every resource, as `GET` returns it and the event connection sends it.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use smhub_model::hardware::ModelInfo;
+use smhub_model::hardware::{ModelInfo, RadioMode};
 use smhub_model::time::{now_unix, rfc3339};
 use smhub_model::{Error, Result};
 use smhub_store::parse_bool;
@@ -34,42 +35,65 @@ pub async fn state(hub: &AppState, r: &str) -> Result<Value> {
     }
 }
 
-/// Read an add-on detection line (active-low, true = fitted).
-async fn addon(hub: &AppState, args: &[&str]) -> bool {
+/// Read an add-on detection line (active-low, true = fitted); `None` when it could not be read.
+async fn addon(hub: &AppState, args: &[&str]) -> Option<bool> {
     match hub.sys.exec("gpioget", args, Duration::from_secs(5)).await {
-        Ok(o) if o.ok() => o.stdout.trim() == "1",
-        _ => false,
+        Ok(o) if o.ok() => Some(o.stdout.trim() == "1"),
+        _ => None,
     }
+}
+
+/// How long detected features are kept, and how soon they are read again after a line could
+/// not be read (a line that another `gpioget` holds answers "busy").
+const FEATURES_KEEP_S: i64 = 600;
+const FEATURES_RETRY_S: i64 = 30;
+
+/// One caller reads the detection lines at a time: two requests reading the same line at once
+/// make the second read fail.
+static FEATURES_READ: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn features_kept(hub: &AppState) -> Option<Value> {
+    lock(&hub.features).clone().filter(|(at, _)| now_unix() - at < FEATURES_KEEP_S).map(|(_, v)| v)
 }
 
 /// Hardware features, with add-on detection by GPIO for the full-size hub (old UI read
 /// `4g_check`, `zwave_check`, `poe_check`, `ups_check`; chip numbers per reference §13.1).
+/// A line that cannot be read keeps the module's last known state, and the lines are read again
+/// after [`FEATURES_RETRY_S`]: a fitted module is not shown as missing for ten minutes.
 pub async fn features(hub: &AppState) -> Value {
-    if let Some((at, v)) = lock(&hub.features).clone() {
-        if now_unix() - at < 600 {
-            return v;
-        }
+    if let Some(v) = features_kept(hub) {
+        return v;
     }
+    let _one_reader = FEATURES_READ.lock().await;
+    if let Some(v) = features_kept(hub) {
+        return v;
+    }
+    let before = lock(&hub.features).clone().map(|(_, v)| v);
+    let known = |key: &str| before.as_ref().and_then(|v| v[key].as_bool()).unwrap_or(false);
     let m: &ModelInfo = hub.sys.model();
-    let (lte, zwave, poe) = if m.addon_detection {
-        (
-            hub.sys.modem_fitted().await,
-            addon(hub, &["--numeric", "--active-low", "-c", "gpiochip3", "8"]).await,
-            addon(hub, &["--numeric", "--active-low", "-c", "gpiochip0", "0"]).await,
-        )
+    let (lte, zwave, poe, all_read) = if m.addon_detection {
+        let lte = hub.sys.modem_fitted_read().await;
+        let zwave = addon(hub, &["--numeric", "--active-low", "-c", "gpiochip3", "8"]).await;
+        let poe = addon(hub, &["--numeric", "--active-low", "-c", "gpiochip0", "0"]).await;
+        (lte.unwrap_or_else(|| known("lte")), zwave.unwrap_or_else(|| known("zwave")), poe.unwrap_or_else(|| known("poe")), lte.is_some() && zwave.is_some() && poe.is_some())
     } else {
-        (false, false, false)
+        (false, false, false, true)
     };
     // a UPS board is not detected by a line (J10 pin 5 reads "fitted" on a hub without one):
     // the owner marks it as connected (Peripherals → UPS)
     let ups = crate::hw::ups::installed(hub);
+    let wifi = hub.sys.p("/sys/class/net/wlan0").exists();
+    // the Wi-Fi's driver, wpa_supplicant and dnsmasq must all allow it (D61)
+    let hotspot = wifi && hub.sys.hotspot_supported().await;
     let v = json!({
-        "wifi": hub.sys.p("/sys/class/net/wlan0").exists(),
+        "wifi": wifi,
+        "hotspot": hotspot,
         "bluetooth": hub.sys.p("/sys/class/bluetooth").exists() || m.family == smhub_model::hardware::Family::Smhub,
         "lte": lte,
         "zwave": zwave,
         "poe": poe,
         "ups": ups,
+        "module_slots": m.addon_detection,
         "ambient_light": m.ambient_light,
         "buzzer": m.buzzer,
         "ir": m.ir,
@@ -78,7 +102,9 @@ pub async fn features(hub: &AppState) -> Value {
         "sd_slot": m.sd_slot,
         "usb_role": true,
     });
-    *lock(&hub.features) = Some((now_unix(), v.clone()));
+    // after a failed read the answer is kept only until the next try
+    let at = if all_read { now_unix() } else { now_unix() - (FEATURES_KEEP_S - FEATURES_RETRY_S) };
+    *lock(&hub.features) = Some((at, v.clone()));
     v
 }
 
@@ -108,6 +134,7 @@ pub async fn system(hub: &AppState) -> Result<Value> {
         "setup_needed": hub.setup_needed.load(std::sync::atomic::Ordering::Relaxed),
         "features": feats,
         "radios": radios,
+        "boot": crate::boots::json(hub),
     }))
 }
 
@@ -198,6 +225,9 @@ pub fn channel(hub: &AppState) -> &'static str {
 pub async fn updates(hub: &AppState) -> Result<Value> {
     let ch = channel(hub);
     let current = hub.sys.os_version();
+    // an installed update that waits for a restart: it and older releases are not offered
+    let pending = hub.sys.update_pending();
+    let newer = |v: &str| smhub_sys::updates::is_update(v, current.as_deref(), pending.as_deref());
     let cached = hub.sys.os_releases_cached().filter(|c| c.channel == ch);
     let releases: Vec<Value> = cached
         .as_ref()
@@ -209,7 +239,7 @@ pub async fn updates(hub: &AppState) -> Result<Value> {
                         "version": r.version,
                         "channel": if r.channel == "dev" { "dev" } else { "stable" },
                         "changelog": r.changelog,
-                        "newer": smhub_sys::updates::os_version_cmp(&r.version, &current) == std::cmp::Ordering::Greater,
+                        "newer": newer(&r.version),
                     })
                 })
                 .collect()
@@ -224,6 +254,7 @@ pub async fn updates(hub: &AppState) -> Result<Value> {
             "channel": ch,
             "releases": releases,
             "update_available": update_available,
+            "restart_pending": pending,
             "checked_at": cached.as_ref().map(|c| rfc3339(c.checked_at)),
             "error": cached.as_ref().and_then(|c| c.error.clone()),
         },
@@ -275,6 +306,14 @@ pub async fn lte(hub: &AppState) -> Result<Value> {
     Ok(v)
 }
 
+/// The mode the last flash of radio `index` saved in the `radios` page (1.x's `mode{N}`, with its
+/// `version{N}`), or `None` when the hub does not know what the radio runs.
+pub fn saved_mode(page: &BTreeMap<String, String>, index: u8) -> Option<RadioMode> {
+    let i = index.checked_sub(1)?;
+    page.get(&format!("version{i}")).filter(|v| !v.is_empty())?;
+    RadioMode::from_legacy_type(page.get(&format!("mode{i}"))?)
+}
+
 pub async fn radios(hub: &AppState) -> Result<Value> {
     let sys_v = system(hub).await?;
     let page = hub.store.run(|db| db.page_settings("radios")).await?;
@@ -285,14 +324,10 @@ pub async fn radios(hub: &AppState) -> Result<Value> {
             continue;
         }
         let i = slot.index - 1;
-        let mode = page
-            .get(&format!("mode{i}"))
-            .and_then(|m| smhub_model::hardware::RadioMode::from_legacy_type(m))
-            .map(|m| m.as_str());
         let version = page.get(&format!("version{i}")).filter(|v| !v.is_empty()).cloned();
         let ieee = page.get(&format!("ieee{i}")).filter(|v| !v.is_empty()).cloned();
-        let firmware = match (&version, mode) {
-            (Some(v), Some(m)) => json!({ "mode": m, "version": v, "ieee": ieee }),
+        let firmware = match (&version, saved_mode(&page, slot.index)) {
+            (Some(v), Some(m)) => json!({ "mode": m.as_str(), "version": v, "ieee": ieee }),
             _ => Value::Null,
         };
         let mut v = serde_json::to_value(slot)?;
@@ -304,4 +339,67 @@ pub async fn radios(hub: &AppState) -> Result<Value> {
         out.push(v);
     }
     Ok(json!({ "radios": out }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hub under a fresh temp directory whose `gpioget` is this shell script (`$R` is the root).
+    fn hub_with_gpioget(tag: &str, gpioget: &str) -> Result<(std::path::PathBuf, AppState)> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("smhub-features-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin)?;
+        std::fs::write(bin.join("gpioget"), format!("#!/bin/sh\nR={}\n{gpioget}\n", root.display()))?;
+        std::fs::set_permissions(bin.join("gpioget"), std::fs::Permissions::from_mode(0o755))?;
+        let up = smhub_store::Upgrade { zigbee_adapter: "zstack", rtos_key: "" };
+        let store = smhub_store::Store::open(&root.join("backend.db"), &root.join("smhubd.db"), &up)?;
+        let sys = std::sync::Arc::new(smhub_sys::Sys::new(&root, Some(bin.as_path())));
+        let hub = crate::state::Hub::new(sys, store, crate::state::Config { version: "test".into(), upload_dir: root.join("up") });
+        Ok((root, hub))
+    }
+
+    /// A line answers "busy" while another `gpioget` holds it: two requests at once must not
+    /// leave one of them with a module that is fitted reported as missing.
+    #[tokio::test]
+    async fn two_requests_at_once_read_the_lines_one_after_the_other() -> Result<()> {
+        let busy = "if mkdir \"$R/gpio.lock\" 2>/dev/null; then sleep 0.2; echo 1; rmdir \"$R/gpio.lock\"; else echo busy >&2; exit 1; fi";
+        let (root, hub) = hub_with_gpioget("busy", busy)?;
+        let (a, b) = tokio::join!(features(&hub), features(&hub));
+        for v in [&a, &b] {
+            assert_eq!((v["lte"].as_bool(), v["zwave"].as_bool(), v["poe"].as_bool()), (Some(true), Some(true), Some(true)));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_line_that_cannot_be_read_keeps_the_last_state_and_is_read_again_soon() -> Result<()> {
+        let (root, hub) = hub_with_gpioget("retry", "[ -e \"$R/gpio.fail\" ] && exit 1; echo 1")?;
+        let age = |hub: &AppState| lock(&hub.features).as_ref().map(|(at, _)| now_unix() - at);
+        let expire = |hub: &AppState| {
+            if let Some((at, _)) = lock(&hub.features).as_mut() {
+                *at = now_unix() - FEATURES_KEEP_S - 1;
+            }
+        };
+        // nothing known yet and the lines cannot be read: not fitted for now, read again soon
+        std::fs::write(root.join("gpio.fail"), "")?;
+        assert_eq!(features(&hub).await["poe"].as_bool(), Some(false));
+        assert!(age(&hub).is_some_and(|a| a >= FEATURES_KEEP_S - FEATURES_RETRY_S));
+        // read: fitted, kept for the full time
+        std::fs::remove_file(root.join("gpio.fail"))?;
+        expire(&hub);
+        assert_eq!(features(&hub).await["poe"].as_bool(), Some(true));
+        assert!(age(&hub).is_some_and(|a| a < 5));
+        // a later read fails: the module stays as last seen, and the lines are read again soon
+        std::fs::write(root.join("gpio.fail"), "")?;
+        expire(&hub);
+        let v = features(&hub).await;
+        assert_eq!((v["lte"].as_bool(), v["zwave"].as_bool(), v["poe"].as_bool()), (Some(true), Some(true), Some(true)));
+        assert!(age(&hub).is_some_and(|a| a >= FEATURES_KEEP_S - FEATURES_RETRY_S));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
 }

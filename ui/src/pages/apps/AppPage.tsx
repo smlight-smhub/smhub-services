@@ -1,7 +1,7 @@
 // One app: its state and controls, settings form, live log and changelog.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation, useParams, useSearch } from 'wouter-preact';
-import { ArrowUpFromLine, Download, ExternalLink, FileText, Info, Play, RotateCcw, RotateCw, ScrollText, Settings2, Square, Trash } from 'lucide-preact';
+import { ArrowUpFromLine, ChevronDown, Download, ExternalLink, FileText, Info, Play, RotateCcw, RotateCw, ScrollText, Settings2, Square, Trash } from 'lucide-preact';
 import { api } from '../../api/client';
 import type { AppDetail } from '../../api/types';
 import { t } from '../../text/i18n';
@@ -31,8 +31,26 @@ import s from './Apps.module.css';
 
 type TabId = 'overview' | 'settings' | 'log' | 'changelog';
 
+/** How many changelog entries show before "Show all" (as 1.x). */
+const CHANGELOG_SHOWN = 2;
+
+/** A changelog in entries: each starts at a "## " heading (or "# " when it has none of those). */
+function changelogEntries(md: string): string[] {
+  const lines = md.split('\n');
+  const level = lines.some((l) => l.startsWith('## ')) ? '## ' : '# ';
+  const out: string[][] = [];
+  for (const l of lines) {
+    if (l.startsWith(level) || !out.length) out.push([l]);
+    else out[out.length - 1]!.push(l);
+  }
+  // text before the first heading stays with the first entry
+  if (out.length > 1 && !out[0]![0]!.startsWith(level)) out.splice(0, 2, [...out[0]!, ...out[1]!]);
+  return out.map((e) => e.join('\n').trim()).filter(Boolean);
+}
+
 function Changelog({ name }: { name: string }) {
   const [text, setText] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
   const [error, setError] = useState<unknown>();
   const load = () => {
     setError(undefined);
@@ -44,7 +62,28 @@ function Changelog({ name }: { name: string }) {
   useEffect(load, [name]);
   if (error) return <ErrorState error={error} retry={load} />;
   if (text === null) return <Loading lines={6} />;
-  return text ? <Markdown text={text} /> : <p class="muted">{t('apps.noChangelog')}</p>;
+  if (!text) return <p class="muted">{t('apps.noChangelog')}</p>;
+  const entries = changelogEntries(text);
+  if (all || entries.length <= CHANGELOG_SHOWN) return <Markdown text={text} />;
+  return (
+    <>
+      <Markdown text={entries.slice(0, CHANGELOG_SHOWN).join('\n\n')} />
+      <Button variant="ghost" size="sm" icon={ChevronDown} onClick={() => setAll(true)}>
+        {t('apps.changelogAll', { count: entries.length })}
+      </Button>
+    </>
+  );
+}
+
+/** The address only when it is an http: or https: link (the daemon checks too). */
+function webLink(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : null;
+  } catch {
+    return null;
+  }
 }
 
 function Options({ app }: { app: AppDetail }) {
@@ -142,12 +181,19 @@ export default function AppPage() {
     if (ok) await startOperation(() => api.post('/apps/{name}/{action}', { path: { name, action: 'remove' } }));
   };
   const reset = async () => {
-    const ok = await confirm({ title: t('apps.resetTitle', { app: title }), body: t('apps.resetBody'), confirm: t('apps.reset'), tone: 'danger' });
+    const dirs = app?.data_dirs ?? [];
+    const body = (
+      <>
+        <p>{t('apps.resetBody')}</p>
+        {dirs.length > 0 && <p>{t('apps.resetFolders', { folders: dirs.join(', ') })}</p>}
+      </>
+    );
+    const ok = await confirm({ title: t('apps.resetTitle', { app: title }), body, confirm: t('apps.reset'), tone: 'danger' });
     if (!ok) return;
     try {
       const d = await api.post('/apps/{name}/{action}', { path: { name, action: 'reset' } });
       if (d && 'form' in d) sig.value = d;
-      toast({ text: t('apps.resetDone'), tone: 'ok' });
+      toast({ text: t('apps.resetDone', { app: title }), tone: 'ok' });
     } catch (e) {
       toast({ text: errorText(e), tone: 'danger' });
     }
@@ -176,6 +222,7 @@ export default function AppPage() {
             {app.installed && app.is_service && <ServiceStatus state={app.state} />}
             <span class="num">{app.installed ? t('apps.version', { version: app.installed_version ?? '' }) : t('apps.latest', { version: app.latest_version })}</span>
             {app.update_available && <span class={`${c.tag} ${c.tagAccent}`}>{t('apps.updateTag', { version: app.latest_version })}</span>}
+            {app.section === 'community' && <span class={c.tag}>{t('apps.community')}</span>}
           </span>
         )
       }
@@ -231,6 +278,7 @@ export default function AppPage() {
       )}
       {op?.state === 'failed' && <Banner tone="danger" title={t('apps.opFailed')}>{op.error ?? ''}</Banner>}
       {app && !app.compatible && <Banner tone="warn">{t('apps.needsOs', { version: app.required_os ?? '' })}</Banner>}
+      {app?.section === 'community' && <Banner tone="warn">{t('apps.communityNote')}</Banner>}
       {!app ? (
         <Loading lines={6} />
       ) : (
@@ -253,8 +301,8 @@ export default function AppPage() {
                       [t('apps.dataDirs'), advanced.value && app.data_dirs.length > 0 && <span class="mono">{app.data_dirs.join(', ')}</span>],
                       [
                         t('apps.homepage'),
-                        app.homepage && (
-                          <a href={app.homepage} target="_blank" rel="noopener noreferrer">
+                        webLink(app.homepage) && (
+                          <a href={webLink(app.homepage)!} target="_blank" rel="noopener noreferrer">
                             {t('apps.homepageLink')}
                           </a>
                         ),
@@ -272,9 +320,9 @@ export default function AppPage() {
                           <p>
                             <strong>{t('apps.reset')}</strong>
                           </p>
-                          <p class={c.note}>{t('apps.resetDesc')}</p>
+                          <p class={c.note}>{t('apps.resetDesc', { app: title })}</p>
                         </div>
-                        <Button icon={RotateCcw} onClick={() => void reset()}>
+                        <Button variant="danger" icon={RotateCcw} onClick={() => void reset()}>
                           {t('apps.reset')}
                         </Button>
                       </div>

@@ -2,19 +2,22 @@
 import { useState } from 'preact/hooks';
 import { KeyRound, Plus, Terminal, Trash } from 'lucide-preact';
 import { api } from '../../api/client';
-import type { Ssh as SshState, SshPatch } from '../../api/types';
+import type { Ssh as SshState } from '../../api/types';
 import { t } from '../../text/i18n';
 import { confirm } from '../../state/confirm';
 import { useGet } from '../../state/get';
 import { save, useFieldErrors } from '../../state/save';
 import { Button, IconButton } from '../../kit/Button';
 import { EmptyState, ErrorState, Loading } from '../../kit/Feedback';
-import { Switch, TextArea } from '../../kit/Field';
+import { Choice, Switch, TextArea } from '../../kit/Field';
 import { Actions, Page, Rows, Section } from '../../kit/Page';
 import { ServiceStatus } from '../../kit/Status';
 import c from '../common.module.css';
 
-const KEY = /^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+[A-Za-z0-9+/=]+(\s+.*)?$/;
+// The key types the hub accepts; separators are spaces or tabs, as sshd reads them.
+type RootLogin = SshState['root_login'];
+
+const KEY = /^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[ \t]+[A-Za-z0-9+/]+={0,2}([ \t].*)?$/;
 
 export default function Ssh() {
   const { data, error, reload, sig } = useGet('/settings/ssh');
@@ -23,10 +26,16 @@ export default function Ssh() {
   const errors = useFieldErrors();
   const keyError = key.trim() && !KEY.test(key.trim()) ? t('ssh.badKey') : undefined;
 
-  const toggle = (k: keyof SshPatch, v: boolean, message: string) => {
+  const toggle = (k: 'password_auth' | 'pubkey_auth', v: boolean, message: string) => {
     const go = (val: boolean, msg: string, undo: boolean): Promise<unknown> =>
       save<SshState>({ target: sig, optimistic: (s) => ({ ...s, [k]: val }), send: () => api.patch('/settings/ssh', { body: { [k]: val } }), errors, success: msg, undo: undo ? () => go(!val, t('common.undone'), false) : undefined });
     void go(v, message, true);
+  };
+  const setRoot = (v: RootLogin) => {
+    const before = data?.root_login;
+    const go = (val: RootLogin, msg: string, undo: RootLogin | undefined): Promise<unknown> =>
+      save<SshState>({ target: sig, optimistic: (s) => ({ ...s, root_login: val }), send: () => api.patch('/settings/ssh', { body: { root_login: val } }), errors, success: msg, undo: undo ? () => go(undo, t('common.undone'), undefined) : undefined });
+    void go(v, t('common.saved'), before);
   };
   const add = async (e: Event) => {
     e.preventDefault();
@@ -41,6 +50,9 @@ export default function Ssh() {
     await save<SshState>({ target: sig, send: () => api.del('/settings/ssh/keys', { query: { fingerprint } }), success: t('ssh.keyRemoved') });
   };
 
+  // the hub refuses to remove the last key while password sign-in is off
+  const lastKey = !!data && !data.password_auth && data.keys.length <= 1;
+
   return (
     <Page title={t('nav.ssh')} back={{ href: '/settings', label: t('nav.settings') }} subtitle={t('nav.sshDesc')} narrow actions={data && <ServiceStatus state={data.state} />}>
       {error && !data ? (
@@ -53,10 +65,22 @@ export default function Ssh() {
             <Rows>
               <Switch label={t('ssh.passwordAuth')} description={t('ssh.passwordAuthDesc')} checked={data.password_auth} onChange={(v) => toggle('password_auth', v, t('common.saved'))} error={errors.value.password_auth} />
               <Switch label={t('ssh.pubkeyAuth')} description={t('ssh.pubkeyAuthDesc')} checked={data.pubkey_auth} onChange={(v) => toggle('pubkey_auth', v, t('common.saved'))} error={errors.value.pubkey_auth} />
-              <Switch label={t('ssh.rootLogin')} description={t('ssh.rootLoginDesc')} checked={data.root_login} onChange={(v) => toggle('root_login', v, t('common.saved'))} error={errors.value.root_login} />
             </Rows>
+            <Choice
+              label={t('ssh.rootLogin')}
+              hint={t(`ssh.root.${data.root_login}Desc`)}
+              value={data.root_login}
+              onValue={setRoot}
+              error={errors.value.root_login}
+              options={[
+                { value: 'on', label: t('ssh.root.on') },
+                { value: 'key_only', label: t('ssh.root.key_only') },
+                { value: 'off', label: t('ssh.root.off') },
+              ]}
+            />
           </Section>
           <Section id="keys" title={t('ssh.keys')} icon={KeyRound} description={t('ssh.keysDesc')}>
+            {lastKey && <p class={c.note}>{t('ssh.lastKey')}</p>}
             {data.keys.length ? (
               <ul class={c.list}>
                 {data.keys.map((k) => (
@@ -69,7 +93,7 @@ export default function Ssh() {
                       </span>
                       <span class={`${c.itemMeta} mono`}>{k.fingerprint}</span>
                     </div>
-                    <IconButton icon={Trash} label={t('ssh.removeNamed', { key: k.comment || k.fingerprint })} onClick={() => void remove(k.fingerprint, k.comment || k.fingerprint)} />
+                    <IconButton icon={Trash} label={t('ssh.removeNamed', { key: k.comment || k.fingerprint })} disabled={lastKey} onClick={() => void remove(k.fingerprint, k.comment || k.fingerprint)} />
                   </li>
                 ))}
               </ul>

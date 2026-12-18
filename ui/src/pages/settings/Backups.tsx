@@ -1,16 +1,16 @@
 // Backups: create and download (a plain form POST, so the browser downloads
 // natively and nothing is held in memory), restore by uploading in pieces
 // with a check of the contents first, and the factory backup.
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Archive, Download, FileArchive, History, Trash, Upload } from 'lucide-preact';
 import { api, apiUrl, API_BASE } from '../../api/client';
-import type { BackupInfo, BackupSettings, FactoryBackup } from '../../api/types';
+import type { BackupInfo, BackupSettings, FactoryBackup, Operation } from '../../api/types';
 import { uploadFile } from '../../api/upload';
-import { t } from '../../text/i18n';
+import { t, tx } from '../../text/i18n';
 import { bytes, dateTime, list, percent } from '../../text/format';
 import { confirm } from '../../state/confirm';
 import { useGet } from '../../state/get';
-import { startOperation } from '../../state/operations';
+import { latestOperation, startOperation } from '../../state/operations';
 import { advanced } from '../../state/prefs';
 import { errorText, save } from '../../state/save';
 import { toast } from '../../state/toasts';
@@ -95,6 +95,65 @@ function CreateBackup() {
   );
 }
 
+type SkippedFolder = BackupInfo['skipped'][number];
+
+/** Folders a backup names that the hub does not restore, with the reason (D60). */
+function SkippedList({ items }: { items: SkippedFolder[] }) {
+  return (
+    <ul>
+      {items.map((f) => (
+        <li key={f.path}>
+          <span class="mono">{f.path}</span>: {tx(`backups.skip.${f.reason}`, f.reason)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// The hub's service restarts after a restore and forgets its operations, so the
+// folders it left untouched are kept for this browser tab until dismissed.
+const SKIPPED_KEY = 'smhub.restore.skipped';
+
+function readSkipped(): { id: string; items: SkippedFolder[] } | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(SKIPPED_KEY) ?? 'null') as { id: string; items: SkippedFolder[] } | null;
+  } catch {
+    return null;
+  }
+}
+
+function RestoreResult() {
+  const op: Operation | undefined = latestOperation(['backup_restore', 'factory_restore']);
+  const [kept, setKept] = useState(readSkipped);
+  useEffect(() => {
+    if (!op || op.state === 'running' || !op.skipped?.length || kept?.id === op.id) return;
+    const next = { id: op.id, items: op.skipped };
+    sessionStorage.setItem(SKIPPED_KEY, JSON.stringify(next));
+    setKept(next);
+  }, [op, kept]);
+  if (!kept?.items.length) return null;
+  return (
+    <Banner
+      tone="info"
+      live
+      title={t('backups.skippedAfter')}
+      action={
+        <Button
+          size="sm"
+          onClick={() => {
+            sessionStorage.setItem(SKIPPED_KEY, JSON.stringify({ id: kept.id, items: [] }));
+            setKept({ id: kept.id, items: [] });
+          }}
+        >
+          {t('common.dismiss')}
+        </Button>
+      }
+    >
+      <SkippedList items={kept.items} />
+    </Banner>
+  );
+}
+
 function RestoreBackup() {
   const input = useRef<HTMLInputElement>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -175,6 +234,11 @@ function RestoreBackup() {
               ]}
             />
             {info.info.same_device === false && <Banner tone="warn">{t('backups.otherDevice')}</Banner>}
+            {info.info.skipped.length > 0 && (
+              <Banner tone="info" title={t('backups.skippedBefore')}>
+                <SkippedList items={info.info.skipped} />
+              </Banner>
+            )}
             <Banner tone="warn">{t('backups.restoreWarn')}</Banner>
           </>
         )}
@@ -185,9 +249,25 @@ function RestoreBackup() {
 
 function Factory() {
   const { data, error, reload, sig } = useGet('/backups/factory');
+  // what the factory backup holds and what a restore would leave untouched, asked for
+  // before the question so that the user sees it first
+  const [info, setInfo] = useState<BackupInfo | null>(null);
+  const [busy, setBusy] = useState<'check' | 'restore' | null>(null);
+  const check = async () => {
+    setBusy('check');
+    try {
+      const r = await api.post('/backups/factory/restore', { body: { dry_run: true } });
+      if (r && 'apps' in r) setInfo(r);
+    } catch (e) {
+      toast({ text: errorText(e), tone: 'danger' });
+    }
+    setBusy(null);
+  };
   const restore = async () => {
-    if (!(await confirm({ title: t('backups.factoryRestoreTitle'), body: t('backups.factoryRestoreBody'), confirm: t('backups.restoreNow'), tone: 'danger' }))) return;
-    await startOperation(() => api.post('/backups/factory/restore'));
+    setBusy('restore');
+    const op = await startOperation(() => api.post('/backups/factory/restore'));
+    setBusy(null);
+    if (op) setInfo(null);
   };
   const remove = async () => {
     if (!(await confirm({ title: t('backups.factoryDeleteTitle'), body: t('backups.factoryDeleteBody'), confirm: t('backups.delete'), tone: 'danger' }))) return;
@@ -210,7 +290,7 @@ function Factory() {
         ]}
       />
       <div class={s.powerRow}>
-        <Button variant="primary" icon={History} onClick={() => void restore()}>
+        <Button variant="primary" icon={History} busy={busy === 'check'} onClick={() => void check()}>
           {t('backups.restoreNow')}
         </Button>
         <LinkButton href={apiUrl('/backups/factory/archive')} download="factory-backup.tar.xz" icon={Download}>
@@ -220,6 +300,37 @@ function Factory() {
           {t('backups.delete')}
         </Button>
       </div>
+      <Dialog
+        open={!!info}
+        onClose={() => setInfo(null)}
+        title={t('backups.factoryRestoreTitle')}
+        footer={
+          <>
+            <Button onClick={() => setInfo(null)}>{t('common.cancel')}</Button>
+            <Button variant="danger" busy={busy === 'restore'} onClick={() => void restore()}>
+              {t('backups.restoreNow')}
+            </Button>
+          </>
+        }
+      >
+        {info && (
+          <>
+            <Facts
+              items={[
+                [t('backups.created'), info.created ? dateTime(info.created) : null],
+                [t('backups.apps'), info.apps.length ? list(info.apps.map(appTitle)) : t('backups.noApps')],
+                [t('backups.folders'), advanced.value && info.data_dirs.length > 0 && <span class="mono">{info.data_dirs.join(', ')}</span>],
+              ]}
+            />
+            {info.skipped.length > 0 && (
+              <Banner tone="info" title={t('backups.skippedBefore')}>
+                <SkippedList items={info.skipped} />
+              </Banner>
+            )}
+            <Banner tone="warn">{t('backups.factoryRestoreBody')}</Banner>
+          </>
+        )}
+      </Dialog>
     </Section>
   );
 }
@@ -227,6 +338,7 @@ function Factory() {
 export default function Backups() {
   return (
     <Page title={t('nav.backups')} back={{ href: '/settings', label: t('nav.settings') }} subtitle={t('nav.backupsDesc')} narrow>
+      <RestoreResult />
       <Factory />
       <CreateBackup />
       <RestoreBackup />

@@ -12,6 +12,7 @@ import { CopyValue } from '../../kit/Bits';
 import { Loading } from '../../kit/Feedback';
 import { Facts, Page, Section } from '../../kit/Page';
 import { Logo } from '../../shell/Logo';
+import { modulesFact } from '../dashboard/modules';
 import s from './Settings.module.css';
 
 export default function System() {
@@ -39,7 +40,8 @@ export default function System() {
               items={[
                 [t('sys.model'), sys.model],
                 [t('sys.hardware'), sys.hardware_revision],
-                [t('sys.os'), <span class="num">{sys.os_version}</span>],
+                modulesFact(sys.features),
+                [t('sys.os'), sys.os_version ? <span class="num">{sys.os_version}</span> : t('sys.osUnknown')],
                 [t('sys.core'), <span class="num">{sys.core_version}</span>],
                 [t('sys.uptime'), up !== undefined ? duration(up, 'long') : null],
                 [t('sys.time'), dateTime(hubTime(now))],

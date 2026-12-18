@@ -16,6 +16,8 @@ pub const STATUS: &str = "/var/lib/opkg/status";
 pub const INFO: &str = "/var/lib/opkg/info";
 pub const FLAGS: &str = "/opt/share/services";
 pub const OPKG_LOG: &str = "/var/log/opkg.log";
+pub const OPKG_CONF: &str = "/etc/opkg.conf";
+pub const OPKG_CONF_DIR: &str = "/etc/opkg";
 
 /// One package from the feeds, with its installed version.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -128,6 +130,22 @@ pub fn parse_status(text: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Feed names from an opkg configuration file: `src <name> <url>` and `src/gz <name> <url>`.
+pub fn feed_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let kind = w.next()?;
+            if kind != "src" && !kind.starts_with("src/") {
+                return None;
+            }
+            let name = w.next()?;
+            w.next()?;
+            Some(name.to_owned())
+        })
+        .collect()
+}
+
 fn valid_package(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -151,8 +169,17 @@ impl Sys {
     pub fn packages(&self) -> Vec<Package> {
         let installed = self.installed_packages();
         let mut by_name: BTreeMap<String, Package> = BTreeMap::new();
+        // only the lists of feeds opkg is configured with: a list stays behind when its feed is
+        // removed (the dev feed after going back to stable), and opkg no longer installs from it
+        let feeds = self.configured_feeds();
         let mut files: Vec<PathBuf> = std::fs::read_dir(self.p(LISTS))
-            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file())
+                    .filter(|p| feeds.as_ref().is_none_or(|f| p.file_name().is_some_and(|n| f.contains(n.to_string_lossy().as_ref()))))
+                    .collect()
+            })
             .unwrap_or_default();
         files.sort();
         for f in files {
@@ -187,6 +214,26 @@ impl Sys {
             }
         }
         by_name.into_values().collect()
+    }
+
+    /// Names of the feeds in opkg's configuration (`/etc/opkg.conf` and `/etc/opkg/*.conf`),
+    /// or `None` when there is no configuration at all (a development root): then every list
+    /// counts.
+    pub fn configured_feeds(&self) -> Option<std::collections::BTreeSet<String>> {
+        let mut files = vec![self.p(OPKG_CONF)];
+        if let Ok(rd) = std::fs::read_dir(self.p(OPKG_CONF_DIR)) {
+            let mut more: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "conf")).collect();
+            more.sort();
+            files.extend(more);
+        }
+        let mut found = false;
+        let mut feeds = std::collections::BTreeSet::new();
+        for f in files {
+            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            found = true;
+            feeds.extend(feed_names(&text));
+        }
+        found.then_some(feeds)
     }
 
     /// One package, from the feeds or installed.
@@ -328,6 +375,34 @@ impl Sys {
             .max()
     }
 
+    /// Whether something accepts TCP connections on this loopback port: one attempt, at most
+    /// 300 ms (an app's web page right after its service started).
+    pub async fn port_listening(&self, port: u16) -> bool {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        matches!(tokio::time::timeout(Duration::from_millis(300), tokio::net::TcpStream::connect(addr)).await, Ok(Ok(_)))
+    }
+
+    /// Delete an app's data folders (an app reset). Blocking: call it off the async runtime.
+    /// Only absolute paths at least two levels deep without `.` or `..` parts are touched, so a
+    /// broken schema cannot point the delete at `/` or a top-level folder.
+    pub fn remove_data_dirs(&self, dirs: &[String]) -> Result<()> {
+        for d in dirs {
+            let parts: Vec<&str> = d.split('/').filter(|p| !p.is_empty()).collect();
+            if !d.starts_with('/') || parts.len() < 2 || parts.iter().any(|p| *p == "." || *p == "..") {
+                tracing::warn!("app reset: not deleting {d}: not an app data folder");
+                continue;
+            }
+            let p = self.p(d);
+            // a link is removed, never followed
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p)?,
+                Ok(_) => std::fs::remove_file(&p)?,
+                Err(_) => {}
+            }
+        }
+        Ok(())
+    }
+
     /// The app channel: `dev` when the dev feed line is in `/etc/opkg/smlight.conf`.
     pub fn app_channel(&self) -> &'static str {
         let text = std::fs::read_to_string(self.p(CHANNEL_CONF)).unwrap_or_default();
@@ -376,6 +451,64 @@ mod tests {
         let s = parse_status("Package: a\nVersion: 1\nStatus: install ok installed\n\nPackage: b\nVersion: 2\nStatus: deinstall ok not-installed\n");
         assert_eq!(s.get("a").map(String::as_str), Some("1"));
         assert!(!s.contains_key("b"));
+    }
+
+    #[test]
+    fn reset_never_deletes_a_top_level_folder() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("smhub-apps-rmdirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["opt/keep", "etc", "opt/app/data"] {
+            std::fs::create_dir_all(root.join(d))?;
+        }
+        let sys = Sys::new(&root, None);
+        assert!(sys.remove_data_dirs(&["/".into(), "/etc".into(), "opt/keep".into(), "/opt/app/../keep".into(), "/opt/app/data".into()]).is_ok());
+        assert!(root.join("etc").is_dir() && root.join("opt/keep").is_dir());
+        assert!(!root.join("opt/app/data").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn feed_lines() {
+        let conf = "# comment\nsrc/gz smhub_core https://example.com/core\nsrc community https://example.com/c\n#src/gz smhub_dev https://example.com/dev\ndest root /\nsrc/gz broken\n";
+        assert_eq!(feed_names(conf), vec!["smhub_core".to_owned(), "community".to_owned()]);
+    }
+
+    #[test]
+    fn only_configured_feeds_are_read() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("smhub-pkg-feeds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lists = root.join("var/lib/opkg/lists");
+        std::fs::create_dir_all(&lists)?;
+        std::fs::write(lists.join("smhub_core"), "Package: zigbee2mqtt\nVersion: 2.0.0-1\n\nPackage: nodered\nVersion: 4.0.0-1\n")?;
+        // left behind by the dev feed: a newer version opkg will not install any more
+        std::fs::write(lists.join("smhub_dev"), "Package: zigbee2mqtt\nVersion: 2.1.0-1~dev1\n\nPackage: devonly\nVersion: 1\n")?;
+        let sys = Sys::new(&root, None);
+        // no configuration at all: every list counts
+        assert_eq!(sys.packages().len(), 3);
+        std::fs::create_dir_all(root.join("etc/opkg"))?;
+        std::fs::write(root.join("etc/opkg/smlight.conf"), "src/gz smhub_core https://example.com/core\n")?;
+        let p = sys.packages();
+        assert_eq!(p.iter().map(|p| p.package.as_str()).collect::<Vec<_>>(), vec!["nodered", "zigbee2mqtt"]);
+        assert_eq!(p.iter().find(|p| p.package == "zigbee2mqtt").map(|p| p.latest_version.as_str()), Some("2.0.0-1"));
+        // the dev feed configured again
+        std::fs::write(root.join("etc/opkg.conf"), "src/gz smhub_dev https://example.com/dev\n")?;
+        assert_eq!(sys.package("zigbee2mqtt").map(|p| p.latest_version), Some("2.1.0-1~dev1".to_owned()));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_listening_port_is_seen() -> std::io::Result<()> {
+        let sys = Sys::new(std::path::Path::new("/"), None);
+        // bound but not listening yet: the port is ours (no other test can take it) and refuses
+        let s = tokio::net::TcpSocket::new_v4()?;
+        s.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let port = s.local_addr()?.port();
+        assert!(!sys.port_listening(port).await);
+        let _l = s.listen(8)?;
+        assert!(sys.port_listening(port).await);
+        Ok(())
     }
 
     #[test]

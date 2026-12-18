@@ -12,8 +12,18 @@ use crate::{Sys, lock};
 
 pub const UPDATE_BASE: &str = "https://updates.smlight.tech/firmware/smhub/os";
 const CACHE: Duration = Duration::from_secs(3600);
+/// The OS version an update installed, until the hub restarts (`docs/architecture.md`).
+pub const UPDATE_PENDING: &str = "/run/smhubd-update-pending";
 /// Changelogs fetched per channel (the old UI showed the four newest releases).
 const CHANGELOGS: usize = 4;
+
+/// Whether release `version` is an update: newer than the running OS and, while an installed
+/// update waits for a restart, newer than that one too. With the running version unknown,
+/// nothing is claimed to be newer.
+pub fn is_update(version: &str, current: Option<&str>, pending: Option<&str>) -> bool {
+    let newer = |than: &str| os_version_cmp(version, than) == std::cmp::Ordering::Greater;
+    current.is_some_and(newer) && pending.is_none_or(newer)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Release {
@@ -184,9 +194,28 @@ impl Sys {
         lock(&self.updates_cache).clone()
     }
 
+    /// The note that an OS update waits for a restart: in RAM (`/run`), so a restart of the hub
+    /// clears it, and a restart of the daemon does not.
+    fn update_pending_note(&self) -> std::path::PathBuf {
+        self.p(UPDATE_PENDING)
+    }
+
+    /// The OS version `rauc install` wrote, which runs after the next restart of the hub.
+    pub fn update_pending(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.update_pending_note()).ok()?;
+        let v = text.trim();
+        (!v.is_empty() && v.len() <= 64 && !v.contains(char::is_whitespace)).then(|| v.to_owned())
+    }
+
+    fn note_update_pending(&self, version: &str) {
+        if let Err(e) = std::fs::write(self.update_pending_note(), format!("{version}\n")) {
+            tracing::warn!("cannot note that {version} waits for a restart: {e}");
+        }
+    }
+
     /// Install an OS bundle with `rauc install`, calling `progress(percent, step)` for every
-    /// progress line.
-    pub async fn rauc_install<F: FnMut(u8, String)>(&self, bundle_url: &str, mut progress: F) -> Result<()> {
+    /// progress line. When it succeeds, notes `version` as waiting for a restart.
+    pub async fn rauc_install<F: FnMut(u8, String)>(&self, bundle_url: &str, version: &str, mut progress: F) -> Result<()> {
         let mut c = self.command("rauc");
         c.args(["install", bundle_url]).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(false);
         let mut child = c.spawn().map_err(|e| Error::Unavailable(format!("cannot run rauc: {e}")))?;
@@ -222,6 +251,7 @@ impl Sys {
             .map_err(|e| Error::internal(format!("rauc: {e}")))?;
         let err_text = err_task.await.unwrap_or_default();
         if status.success() {
+            self.note_update_pending(version);
             Ok(())
         } else {
             Err(Error::internal(format!("rauc install failed: {}", err_text.trim())))
@@ -233,6 +263,49 @@ impl Sys {
 mod tests {
     use super::*;
     use std::cmp::Ordering;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_installed_update_waits_for_a_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("smhub-update-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap_or_default();
+        std::fs::create_dir_all(root.join("run")).unwrap_or_default();
+        let rauc = bin.join("rauc");
+        let fake = |code: u8| format!("#!/bin/sh\necho ' 50% Copying image'\nexit {code}\n");
+        let sys = Sys::new(&root, Some(&bin));
+        assert_eq!(sys.update_pending(), None);
+        // a failed install notes nothing
+        std::fs::write(&rauc, fake(1)).unwrap_or_default();
+        std::fs::set_permissions(&rauc, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        assert!(sys.rauc_install("http://x/b.raucb", "2.1.0", |_, _| {}).await.is_err());
+        assert_eq!(sys.update_pending(), None);
+        // a successful one notes the version, read back by a new daemon
+        std::fs::write(&rauc, fake(0)).unwrap_or_default();
+        let mut seen = Vec::new();
+        assert!(sys.rauc_install("http://x/b.raucb", "2.1.0", |p, _| seen.push(p)).await.is_ok());
+        assert_eq!(seen, vec![50]);
+        assert_eq!(Sys::new(&root, Some(&bin)).update_pending().as_deref(), Some("2.1.0"));
+        // a restart of the hub empties /run
+        let _ = std::fs::remove_file(root.join("run/smhubd-update-pending"));
+        assert_eq!(sys.update_pending(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn updates_while_one_waits() {
+        let now = Some("2.0.0");
+        assert!(is_update("2.1.0", now, None));
+        assert!(!is_update("2.0.0", now, None));
+        // 2.1.0 is installed and waits for a restart: neither it nor older ones are offered
+        assert!(!is_update("2.1.0", now, Some("2.1.0")));
+        assert!(!is_update("2.0.5", now, Some("2.1.0")));
+        assert!(is_update("2.2.0", now, Some("2.1.0")));
+        // the OS does not say its version: no update is claimed
+        assert!(!is_update("2.1.0", None, None));
+    }
 
     #[test]
     fn os_versions() {

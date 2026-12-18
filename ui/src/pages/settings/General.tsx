@@ -1,5 +1,5 @@
 // General: the hub's name, its time zone and the SD-card configuration.
-import { Clock, Save, Tag } from 'lucide-preact';
+import { Activity, Clock, Save, Tag } from 'lucide-preact';
 import { api } from '../../api/client';
 import type { GeneralSettings } from '../../api/types';
 import { t } from '../../text/i18n';
@@ -7,6 +7,7 @@ import { dateTime } from '../../text/format';
 import { useGet } from '../../state/get';
 import { advanced } from '../../state/prefs';
 import { save, useDraft, useFieldErrors } from '../../state/save';
+import { setLiveDetails } from '../../state/metrics';
 import { setLive, live, useLive } from '../../state/store';
 import { features, hubTime, useNow } from '../../state/system';
 import { Button } from '../../kit/Button';
@@ -99,6 +100,11 @@ export default function General() {
               error={errors.value.timezone}
             />
           </Section>
+          {metrics && (
+            <Section id="live" title={t('dash.performance')} icon={Activity}>
+              <Switch label={t('live.title')} description={t('live.desc')} checked={metrics.live_details} onChange={(v) => void setLiveDetails(v)} />
+            </Section>
+          )}
           {(features.value?.sd_slot || features.value?.sdcard || advanced.value) && (
             <Section title={t('general.sdcard')} description={cardIn ? undefined : t('general.sdcardNone')}>
               <Switch

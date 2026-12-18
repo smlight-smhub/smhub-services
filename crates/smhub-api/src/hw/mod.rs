@@ -601,15 +601,11 @@ pub fn services_changed(hub: &AppState, crashed: BTreeSet<String>) {
     }
 }
 
-/// The start sound, once per boot (not when only the daemon restarts).
+/// The start sound, once per boot (not when only the daemon restarts; `boots` decides).
 fn hub_started_sound(hub: &AppState) {
-    let marker = hub.sys.p("/run/smhubd-started");
-    let uptime = std::fs::read_to_string(hub.sys.p("/proc/uptime")).ok().and_then(|s| s.split_whitespace().next().and_then(|u| u.parse::<f64>().ok())).unwrap_or(0.0);
-    if marker.exists() || uptime > 900.0 {
-        let _ = std::fs::write(&marker, "");
+    if !hub.boot.fresh() {
         return;
     }
-    let _ = std::fs::write(&marker, "");
     event(hub, "started");
 }
 

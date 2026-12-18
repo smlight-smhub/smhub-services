@@ -1,7 +1,8 @@
 // Screenshots of a hub's UI for the README (docs/screenshots/), in a real Chromium.
 //   node tests/screenshots.mjs [hub URL]
 //   SCREENSHOT_HIDE_APPS=name1,name2   apps left out of the pictures
-// It switches the level, language and theme it needs and puts them back. The
+// It switches the level, language, theme and appearance (text size, spacing,
+// colour: the values a new hub starts with) it needs and puts them back. The
 // pictures are public: before each one, the hub's own addresses on the page
 // (IPv4, IPv6, MAC) are replaced with neutral example values.
 import { mkdirSync } from 'node:fs';
@@ -52,7 +53,7 @@ const api = await browser.newContext();
 const prefs = await (await api.request.get(`${hub}/api/v2/preferences`)).json();
 try {
   for (const s of SHOTS) {
-    await api.request.patch(`${hub}/api/v2/preferences`, { data: { level: 'advanced', language: 'en', theme: s.theme } });
+    await api.request.patch(`${hub}/api/v2/preferences`, { data: { level: 'advanced', language: 'en', theme: s.theme, text_size: 'normal', density: 'comfortable', tone: 'green' } });
     const ctx = await browser.newContext(
       s.phone ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 860 } },
     );
@@ -61,14 +62,15 @@ try {
     const page = await ctx.newPage();
     await page.goto(hub + s.path);
     await page.locator('h1').first().waitFor({ timeout: 15000 });
-    // live data and images settle
-    await page.waitForTimeout(3000);
+    // live data and images settle; the Home page waits for a second metrics reading, which is
+    // when traffic rates and CPU by app first show
+    await page.waitForTimeout(s.path === '/' ? 13000 : 3000);
     await page.evaluate(anonymize, hideApps);
     await page.screenshot({ path: new URL(s.file, out).pathname.replace(/^\/([A-Za-z]:)/, '$1'), type: 'jpeg', quality: 82 });
     console.log(`${s.file}  ${s.path}`);
     await ctx.close();
   }
 } finally {
-  await api.request.patch(`${hub}/api/v2/preferences`, { data: { level: prefs.level, language: prefs.language, theme: prefs.theme } });
+  await api.request.patch(`${hub}/api/v2/preferences`, { data: { level: prefs.level, language: prefs.language, theme: prefs.theme, text_size: prefs.text_size, density: prefs.density, tone: prefs.tone } });
   await browser.close();
 }

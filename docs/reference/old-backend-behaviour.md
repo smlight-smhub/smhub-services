@@ -283,7 +283,7 @@ Then `sync_system_schema()` (`BE/core/db.py:235-272`) loads `BE/core/system_sche
 | `persistence_location` | mosquitto | `persistence_location` | `/var/lib/mosquitto/` |
 | `log_dest` | mosquitto | `log_dest` | `file /var/log/mosquitto.log` |
 | `password_file` | mosquitto | `password_file` | `/var/lib/mosquitto/passwd` |
-| `allow_anonymous` | mosquitto | `allow_anonymous` | `false` |
+| `allow_anonymous` | mosquitto | `allow_anonymous` | `true` |
 | `remote_connection` | mosquitto | `connection` | `` |
 | `remote_address` | mosquitto | `address` | `` |
 | `remote_username` | mosquitto | `remote_username` | `` |
@@ -351,6 +351,7 @@ Resolving the current user (`BE/api/deps.py:47-76`):
 - The backend has **no** auth switch. Every protected endpoint always needs a token or the Unix socket.
 - `devicesettings(page='security', key='enabled')` only drives the UI: if not enabled, the UI silently calls `/login/cookie` with the factory admin e-mail `admin@smlight.tech` and the factory default password hard-coded in `FE/App.jsx:81-85` (value not reproduced) and continues (`FE/App.jsx:60-104`).
 - Enabling auth in the UI: saves `security` page `{enabled: "true"|"false", email}` and, if e-mail and password were typed, `POST /users/signup` creates a new **non-superuser** account (`FE/pages/Settings/AuthorizationSettings.jsx:67-123`). The factory admin keeps its default password, so the "auth enabled" state is only as strong as that.
+- 1.1.1's UI also turns auth on when the signed-in factory admin changes its own password, and offers to disable the factory admin: when the current user is a superuser, the factory admin is active and another account (not `system@localhost`) is active, it saves `security` `{enabled: "true"}` and then sends `PATCH /users/{id} {is_active: false}` for the factory admin, which then gets `400 Inactive user` (2.3) (frontend `src/pages/Settings/AuthorizationSettings.jsx:49-58, 211-270` at 1.1.1). Nothing in the UI makes it active again.
 - Saving the `security` page also runs `SecurityPageHandler` (rewrites `sshd_config` and restarts `sshd`, 4.10).
 
 ### 2.5 `system@localhost` and the Unix socket
@@ -447,9 +448,10 @@ Responses (for reference): `GET /smhub/packages/state` and `/{pkg}/state` return
 - USB ports: output lines of `ls -1 /dev/serial/by-id` (command `list_serial_by_id`, `SC/data.py:82-87`) - these are **bare names**, not full paths; empty if the directory is missing.
 - `options = enum = unique(internal + usb)`.
 
-Startup correction `sync_model_serial_port_corrections` (`BE/core/db.py:319-410`), only for models starting with `nano`:
-- Read `appsettings.serial_port` of zigbee2mqtt and openthread. Needs correction if: it starts with `/dev/ttyS` and is not allowed (`nano*`: only `/dev/ttyS1`; `nanomr*`: `/dev/ttyS1` or `/dev/ttyS2`), or it is neither `/dev/ttyS*`, `/dev/ttyUSB*` nor `/dev/serial/by-id/*`.
-- Correction: set `appsettings.serial_port = '/dev/ttyS1'`; set every `configsetting(app_id, name='serial_port').value = '/dev/ttyS1'`; then `ProviderController(<app>).bulk_set({"serial_port": "/dev/ttyS1"}); save()`. The last step **fails silently today** because the registry is still empty at that point of startup (bug 1), so only the DB is corrected.
+Startup correction `sync_model_serial_port_corrections` (`BE/core/db.py:363-491`), only for models starting with `nano`, after the config registry is filled (`BE/main.py:229-234`):
+- A value needs correction if it starts with `/dev/ttyS` and is not allowed (`nano*`: only `/dev/ttyS1`; `nanomr*`: `/dev/ttyS1` or `/dev/ttyS2`), or it is neither `/dev/ttyS*`, `/dev/ttyUSB*` nor `/dev/serial/by-id/*`.
+- `appsettings.serial_port` and every `configsetting(app_id, name='serial_port')` of zigbee2mqtt and openthread are checked separately; each one that needs correction becomes `/dev/ttyS1`, and in the same commit the app gets an `appsettings` row `_serial_port_provider_repair_pending` (value `/dev/ttyS1`).
+- Then the app's config file: `serial_port` is set to `/dev/ttyS1` (`bulk_set` + `save`) when its value there needs correction, or when it has none and the repair row exists. A valid value in the file is kept. Once the file holds a value, the repair row is deleted; a failure is logged and retried at the next start.
 
 ### 3.7 Reset config
 
@@ -648,14 +650,17 @@ Startup counterpart: when the modem controller starts and `lte.led_control` is `
   (lines other than the last are whatever was in the file).
 - No `opkg update` is run. `auto_update` is not used by the backend.
 
-### 4.8 `mqtt` / `mosquitto` page (`BE/page_handlers.py:208-256`)
+### 4.8 `mqtt` / `mosquitto` page (`BE/page_handlers.py:212-310`)
 
 1. Convert boolean values of the body to `"true"`/`"false"` (the DB already has `True`/`False`).
+   `listener_port` goes through `normalize_mqtt_listener` (`BE/page_handlers.py:212-231`): it must be `<port>` or `<port> <address>` separated by one space, with no control characters, the port 1-65535, the address `localhost` or an IP address without an IPv6 scope; a bare port becomes `<port> 127.0.0.1`. Anything else raises `ValueError` and the save fails before the file is touched.
 2. `merged = {persistence_file: "mosquitto.db", persistence_location: "/var/lib/mosquitto/", log_dest: "file /var/log/mosquitto.log", password_file: "/var/lib/mosquitto/passwd", include_dir: "/etc/mosquitto/conf.d"}` updated with the body (body wins). `include_dir` has no `configsetting`, so it is ignored.
 3. `ProviderController("mosquitto")` (flat, comment prefix `#`) -> `bulk_set(merged)` -> `save()` on `/etc/mosquitto/mosquitto.conf`, mapping names to directives via 1.6: `listener_port`->`listener`, `bind_interface`, `persistence_file`, `persistence_location`, `log_dest`, `password_file`, `allow_anonymous`, `remote_connection`->`connection`, `remote_address`->`address`, `remote_username`, `remote_password`, `clean_session`->`cleansession`, `bridge_topic`->`topic`. `enable_bridge_mode`, `allow_external` are not file keys.
-4. Restart: `rc-service mosquitto restart` (OpenRC), else `/etc/init.d/S50mosquitto restart`; errors logged only.
+4. Restart: `rc-service mosquitto restart` (OpenRC), else the `mosquitto_restart` command of the commands provider (`restart_mosquitto_service`); a failure is logged and the save still succeeds.
 
-How `allow_external` reaches the file: the UI field `allow_external` has `appendTo: listener_port, appendValue: "0.0.0.0"` (`FE/schemas/mosquitto.json:18-29`), so the UI sends `listener_port: "1883 0.0.0.0"` when on and `listener_port: 1883` when off. The directive becomes `listener 1883 0.0.0.0` or `listener 1883`. When reading back, the UI sets `allow_external` = (`listener_port` contains `0.0.0.0`) (`FE/components/Settings/SchemaForm.jsx:182-190`).
+How `allow_external` reaches the file: the UI field `allow_external` has `appendTo: listener_port, appendValue: "0.0.0.0"` (`FE/schemas/mosquitto.json:18-29`), so the UI sends `listener_port: "1883 0.0.0.0"` when on and `listener_port: 1883` when off. The directive becomes `listener 1883 0.0.0.0` or `listener 1883 127.0.0.1`. A file that holds a bare `listener 1883` (it listens on every interface) is still read as "off", because the UI only looks for `0.0.0.0`.
+
+At start-up `sync_mosquitto_legacy_defaults` (`BE/core/db.py:572-753`) adjusts the file once, and only when it has one `listener` (or none), no `port`, `bind_address`, `per_listener_settings true` or `.conf` files in an `include_dir`: a bare listener becomes `<port> 127.0.0.1` when the page settings say `allow_external` false; and when the broker listens on the hub only, no authentication plugin, PSK, ACL or certificate option is set and the password file has no accounts, an active `allow_anonymous false` (or a `listener` without `allow_anonymous`) becomes `allow_anonymous true`, and page values `allow_anonymous` `false` become `true`. It then restarts Mosquitto, keeping the marker `.mosquitto-migration-restart-pending` next to `mosquitto.conf` until a restart succeeds. When reading back, the UI sets `allow_external` = (`listener_port` contains `0.0.0.0`) (`FE/components/Settings/SchemaForm.jsx:182-190`).
 
 Bridge: with the toggle off the UI sends `""` for `remote_*`, `bridge_topic`, `clean_session`, which comments the directives out (`#connection`, `#address`, `#topic`, `#cleansession`, `#remote_username`, `#remote_password`). With it on: `connection <name>`, `address <host:port>`, one `topic <spec>` line per list element (in place of the first `#topic`, further ones inserted after it), `remote_username`, `remote_password` (plain text), `cleansession true|false`.
 
@@ -680,13 +685,13 @@ remote_username <user>                                 # (763)
 
 ### 4.9 Authorized SSH keys - see section 16.
 
-### 4.10 `security` / `ssh` page (`BE/page_handlers.py:463-473`, `BE/sshd.py:61-81`)
+### 4.10 `security` / `ssh` page (`BE/page_handlers.py:519-531`, `BE/sshd.py`)
 
-1. Load `/etc/ssh/sshd_config` with the flat provider (comment prefix `#`).
-2. For each of `PermitRootLogin`, `PubkeyAuthentication`, `PasswordAuthentication` present in the body: `set(directive, str(value))` (so JSON `true` becomes `True`; the UI never sends these keys).
-3. **Always** save the file and run `rc-service sshd restart` (failure -> 500).
-
-Effect of every save of the `security` page today: `sshd_config` rewritten through the flat editor, which replaces the whitespace between key and value by one space (e.g. `AuthorizedKeysFile<TAB>/mnt/misc/...` -> `AuthorizedKeysFile /mnt/misc/...`, `Subsystem<TAB>sftp<TAB>...` -> `Subsystem sftp<TAB>...`) and right-strips lines; then sshd restarts.
+1. A save without any of `PermitRootLogin`, `PubkeyAuthentication`, `PasswordAuthentication` in the body leaves `sshd_config` and sshd alone. The 1.x UI's Security page sends all three as strings (`PermitRootLogin` one of `yes`, `no`, `prohibit-password`; `FE/schemas/security.json`) and keeps the last key while password sign-in is off.
+2. Otherwise the values are normalised (`yes`/`no`; `PermitRootLogin` also `prohibit-password`) and checked against a lock-out: both ways off, or password off with no usable key in `authorized_keys`, is refused.
+3. `sshd_config` is read as sshd reads it: keywords in any case, `Keyword value` or `Keyword=value`, the first value wins, `Include` files followed, nothing after the first `Match` line is global.
+4. The file is rewritten line by line: a directive in the global part is replaced by `Directive value` (later duplicates in the global part dropped; one after an `Include` moved before it); a missing one is inserted before the first `Include`, else before the first `Match`, else at the end. Every other line is kept as it was. The write is atomic (temporary file, rename).
+5. Only when the file changed: `rc-service sshd restart` (30 s limit). Then the values are stored in the page's settings. When the restart or the store fails, the old `sshd_config` is written back and sshd restarted again (`BE/api/routes/pages.py:320-350`). One lock covers check and write for these and the key routes.
 
 ### 4.11 `ser2net` page (`BE/page_handlers.py:433-460`, `BE/ser2net.py`)
 
@@ -913,7 +918,7 @@ Input: base64 string; must decode to exactly 32 bytes (else `ValueError`; the pa
 
 ## 6. Radios (`BE/api/routes/radio.py`, `BE/api/routes/radio_patch.py`, `SC/firmware.py`)
 
-All `/api/v1/radio/*` routes have **no auth**. The router is optional (import errors only log a warning, `BE/api/main.py:50-58`).
+All `/api/v1/radio/*` routes require a signed-in user (`dependencies=[Depends(check_current_user)]` on the router). The router is optional (import errors only log a warning, `BE/api/main.py:50-58`).
 
 ### 6.1 Device maps
 
@@ -945,11 +950,15 @@ Model = lowercased EEPROM model (fallback `essential` with hw `0.96` when there 
 
 ### 6.3 Flash procedure
 
-`POST /radio/{idx}/flash_firmware?type=<int>&version=<ver>&ieee=<optional>` (`:338-378`): find the version in the cached (or freshly fetched) list; 404 if missing; 500 if no link. Starts a background task and returns `{"status":"started","port":"/dev/ttyS<idx+1>","version":...}` immediately.
+`POST /radio/{idx}/flash_firmware?type=<int>&version=<ver>&ieee=<optional>`: find the version in the cached (or freshly fetched) list; 404 if missing; 500 if no link; 409 `Flash already running` while any radio flashes (one flash on the whole hub). Starts a background task and returns `{"status":"started","port":"/dev/ttyS<idx+1>","version":...,"job_id":<uuid>}` immediately.
+
+`GET /radio/flash_status[?job_id=<uuid>]` answers the current (or the named) job: `{active, job_id, idx, status, message, version, port, progress}`, `status` `idle`, `downloading`, `success`, `error` or `cancelled`; an unknown `job_id` is 404. The last 50 jobs are kept in memory. A task that ends without a result (an exception, a cancellation) is recorded as `error` or `cancelled`. At shutdown the backend waits up to 30 s for a running flash task (`drain_flash_tasks`, called from the lifespan's shutdown), then exits; a flash still running is cut off with the process.
+
+The UI (`FE/pages/Settings/Radio.jsx`) arms a watchdog per job: 30 s without progress while flashing, 60 s at 100 % ("finalizing"), 180 s while the radio's app starts; when one fires it asks `flash_status` and tells the user to check the installed firmware if the hub no longer knows the job.
 
 Background task (`:494-567`):
 1. Broadcast `{"event":"radio_flash_status","status":"downloading","message":"Downloading firmware for radio <idx>","version","port"}`.
-2. Download the whole file into memory (`HTTPClient`, 10 s timeout).
+2. Download the whole file into memory (`HTTPClient`, 120 s timeout).
 3. Find the OpenRC service that holds the tty (`SC/initManager.py:262-355`): scan `/proc/<pid>/fd/*` for a link equal to the port path; take that PID and up to 10 ancestors (stopping at PID 0/1); look in `/run/openrc/daemons/*/*` for a `pidfile=` line whose pidfile content is one of those PIDs (service = the directory name); else `/run/*.pid` files (service = file stem).
 4. If a service was found: `service_context([svc])` = if `rc-status` says `started`, `rc-service <svc> stop`; sleep 2 s; flash; sleep 2 s; `rc-service <svc> start` (only services that were started) (`SC/initManager.py:357-408`).
 5. Flash function by device name: contains `MG` -> EFR32 (6.4); `CC` -> CC (6.5); `ZG` -> Z-Wave (6.4 with target ADDON).
@@ -1104,7 +1113,7 @@ API field names (aliases) for reference: `_id, name, isDirectory, path, parentId
 
 ## 10. Terminal (`BE/terminal.py`, `BE/api/routes/websocket.py:105-224`)
 
-WebSocket `GET /ws/console` - **no authentication** (route has no dependency).
+WebSocket `GET /ws/console` - signed in and same origin only (section 21).
 
 Spawn (`BE/terminal.py:23-75`): `pty.fork()`; in the child, for user `smlight`: `setgid(pw_gid)`, `initgroups("smlight", pw_gid)`, `setuid(pw_uid)`, env `HOME=<pw_dir>`, `USER=smlight`, `LOGNAME=smlight`, `SHELL=/bin/bash`, `cwd=<pw_dir>` (or `/tmp` if that fails), then `TERM=xterm-256color` and `execvp("/bin/bash", ["/bin/bash", "-l"])`. All other env vars of the backend are inherited (e.g. `PATH=/opt/bin:...`, `SMHUB_SERVICES_DATA`, `PKG_PATH`). User not found or privilege drop error -> child exits 1. Parent sets the master fd non-blocking.
 
@@ -1121,7 +1130,7 @@ Protocol:
 | Endpoint | File | Behaviour |
 |---|---|---|
 | `GET /api/v1/smhub/packages/{pkg}/log-history?filter=<word>` (auth) | `/var/log/messages` if `pkg == "messages"`, else `/var/log/<pkg>.log` (**no** name mapping); `pkg` must be in the feed index | whole file, non-empty lines stripped, case-insensitive substring filter; 404 if missing (`BE/api/routes/packages.py:416-452`) |
-| WebSocket `/ws/logs/{app_id}?filter=<word>` (no auth) | `app_id` mapped through `LOG_FILE_MAPPING`, then `/var/log/messages` for `messages`, else `/var/log/<mapped>.log` | send the last 100 lines (filtered), then follow from the end, polling every 1 s; after 30 s without lines send a ping; file not found -> one `log_error` message (`BE/api/routes/websocket.py:42-102`, `BE/utils.py:49-85`) |
+| WebSocket `/ws/logs/{app_id}?filter=<word>` (signed in, same origin; section 21) | `app_id` mapped through `LOG_FILE_MAPPING`, then `/var/log/messages` for `messages`, else `/var/log/<mapped>.log` | send the last 100 lines (filtered), then follow from the end, polling every 1 s; after 30 s without lines send a ping; file not found -> one `log_error` message (`BE/api/routes/websocket.py:42-102`, `BE/utils.py:49-85`) |
 
 `LOG_FILE_MAPPING` (`SC/data.py:26-33`): `zwavejsui` -> `zwave-js-ui`, `smhub-ui` -> `nginx/error`, `openthread` -> `otbr-agent`, `nodered` -> `node-red`, `picoclaw-launcher` -> `picoclaw`, `tailscale` -> `tailscaled`.
 
@@ -1297,10 +1306,11 @@ The schema of the `tailscale` package (`APPS/tailscale-pkg/CONTROL/schema.json`)
 ## 16. SSH keys (`BE/api/routes/ssh.py`, `BE/sshd.py`, prefix `/api/v1/smhub/ssh`, auth)
 
 - File: `/home/smlight/.ssh/authorized_keys` (`BE/sshd.py:32`). sshd also reads `/mnt/misc/factory/authorized_keys` and `/mnt/sdcard/authorized_keys` (`OS/etc/ssh/sshd_config`, `AuthorizedKeysFile`); the backend only manages the home one.
-- Parse (`BE/sshd.py:44-59`): strip; empty or `#` lines ignored; split on whitespace into at most 3 parts; needs >= 2 -> `{algorithm, key, comment, raw}`. No algorithm or base64 validation.
-- `GET /keys` -> `{"status":"ok","data":[...]}`.
-- `POST /keys {"key_raw": "..."}`: stripped; must be one line and parse; `os.makedirs(~/.ssh, exist_ok=True)` (created by root, default mode, **no chown/chmod**); appended as `<key>\n` if no identical stripped line exists (file created by root, umask mode). Returns the list.
-- `DELETE /keys {"key_raw": "..."}`: remove every line whose stripped text equals the key; rewrite the file (`"w"`, ownership kept); 404 if missing. Returns the list.
+- Parse (`BE/sshd.py:572-600`): strip spaces and tabs; empty or `#` lines ignored; fields separated by spaces and tabs only. Known types: `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com` and their `-cert-v01@openssh.com` certificates. The key must decode and load for its type (Ed25519 32 bytes, the ECDSA curve matches, the sk types carry an application string; certificates fully checked). Options before the type are accepted when reading the file, refused when adding.
+- Lock-out count (`BE/sshd.py:602-631`): a line counts when it is a valid key, not a certificate, and its options are well formed and not expired (`expiry-time`).
+- `GET /keys` -> `{"status":"ok","data":[{algorithm, key, comment, raw}, ...]}` (options allowed, certificates listed).
+- `POST /keys {"key_raw": "..."}`: stripped; must be one line and parse without options; appended as `<key>\n` unless the identical stripped line exists; written atomically with mode 0600, folder 0700, owned by the device user. Returns the list.
+- `DELETE /keys {"key_raw": "..."}`: removes every line whose stripped text equals the key; 404 if none. Refused with 400 when password sign-in is off (from `sshd_config`, else the stored `security` setting) and no counting key would remain. Written atomically as above. Returns the list.
 
 ---
 
@@ -1523,10 +1533,13 @@ E-mails are not validated (plain string, max 255). There is no e-mail sending, n
 | `/users/*` | per endpoint (section 20); `create-mqtt-user`: none |
 | `/smhub/user/settings`, `/smhub/packages/*`, `/smhub/ssh/*`, `/smhub/tailscale/*`, `/smhub/openthread/*`, `/pages/*`, `/stream/*`, `/files/*` | user |
 | `/utils/*` | none, except `/utils/os/services/*` (user) |
-| `/net/*`, `/gpio/*`, `/radio/*`, `/metrics/*` | none |
+| `/net/*`, `/gpio/*`, `/metrics/*` | none |
+| `/radio/*` | user |
 | `/modem/*` | none (model check only) |
 | `/dev/reset-db` | none, 404 outside `ENVIRONMENT=local` |
-| WebSockets `/ws/logs/{app}`, `/ws/console`, `/ws/{uuid}` | none |
+| WebSockets `/ws/logs/{app}`, `/ws/console`, `/ws/{uuid}` | user, and the `Origin` check below |
+
+1.1.1 checks every WebSocket before accepting it (`BE/api/routes/websocket.py:46-197` at 1.1.1): it needs a session token, from the `access_token` cookie or an `Authorization: Bearer` header, of an existing active account, else it closes with code 1008. With the cookie, the `Origin` must equal the hub's own origin (the `Host` header, or `X-Forwarded-Host` from a loopback peer, with `http` and/or `https` as the scheme, default ports dropped) or one of the CORS origins of section 0; a missing, `null` or other `Origin` is refused. With the Bearer header, an `Origin` is checked the same way when one is sent. Requests over the Unix socket get no exception.
 
 Shared WebSocket `/ws/{uuid}`: on connect sends the text `{"message": "Client #<uuid> connected"}`, triggers `AT+CSQ`/`AT+CEREG?`, then accepts `app_control` messages (3.8). Events broadcast to all shared clients: `nm_status`, `modem_status`, `rauc_progress`, `rauc_complete`, `rauc_error`, `radio_flash_status`, `radio_flash_progress`, and the PTY-started text.
 
@@ -1558,7 +1571,7 @@ Behaviour that looks broken, dead or risky. 2.0 does not have to copy it; the fa
 
 ### Startup and registry
 
-1. **Serial-port correction never reaches the config files.** `sync_model_serial_port_corrections` runs before the config registry is filled, so `ProviderController(app)` raises "Source not found" and only the DB is corrected (`BE/main.py:224-266`, `BE/core/db.py:399-410`).
+1. **The serial-port repair marker is an app setting.** `sync_model_serial_port_corrections` keeps its retry marker `_serial_port_provider_repair_pending` as an `appsettings` row next to the app's real settings; `get_app_settings` hides keys that start with `_` (`BE/crud.py:119-134`, `BE/core/db.py:347`, `:425-437`). 2.0 writes no such row and shows only the keys of the app's schema, so a leftover row is harmless.
 2. **`app.state.hostname` / `usb_mode` are always fallbacks** (`socket.gethostname()`, `"device"`), because they are read before the registry exists (`BE/main.py:94-115`, `:341-342`). `GET /metrics/other` always says `device`.
 3. **Registry is filled once per process.** After installing an app at runtime its `configsource` exists in the DB but not in memory, so `POST /smhub/packages/{pkg}/settings` fails with 500 until the backend restarts (`BE/main.py:237-266`, `BE/api/routes/packages.py:402-412`).
 4. `check_and_create_apps` creates an `apps` row for **every** package of every feed (libraries included); `apps.version` is the feed version at creation time and is never updated; `apps.enabled` and `apps.icon` are never written (`BE/core/db.py:79-103`, `:106-161`).
@@ -1583,7 +1596,7 @@ Behaviour that looks broken, dead or risky. 2.0 does not have to copy it; the fa
 17. LTE and ser2net handlers use `start_on_boot` default `False` when the key is missing (a partial save disables autostart); the updates handler uses channel default `stable` (a save without the channel removes the dev feed) (`BE/page_handlers.py:176`, `:266`, `:454`).
 18. `rc-update add lte default` always fails (no `/etc/init.d/lte`; **Inferred**); only the flag file matters.
 19. 4G LED: the page handler writes 0 for "LED off", the modem start writes 1 for the same setting (`BE/page_handlers.py:191`, `BE/modem_controller.py:853-855`).
-20. Saving the `security` page (auth on/off) rewrites `sshd_config` (whitespace normalised) and restarts sshd although no SSH setting changed (`BE/page_handlers.py:463-473`, `BE/sshd.py:61-81`).
+20. The SSH values of the `security` page are also stored in the database, and the key-delete lock-out check uses the stored `PasswordAuthentication` when `sshd_config` has none, so the check can follow a stored `no` while sshd uses its default `yes` (`BE/api/routes/ssh.py`, `delete_key`).
 21. The `general` page time zone change does nothing if `/etc/timezone` is missing; `/utils/tz` changes only the symlink, so `/etc/timezone` and `/etc/localtime` can disagree (`SC/provider.py:476-483`, `SC/tz.py:49-61`).
 22. ESPHome overlays use `bool(value)` on the raw HTTP value, so a string `"False"` enables the overlay (`BE/page_handlers.py:385-391`).
 23. The flat editor's `get` returns values of commented-out lines too; `set` with fewer values than existing matches deletes commented example lines (`SC/flatconf.py:120-128`, `:221-224`).
@@ -1602,7 +1615,7 @@ Behaviour that looks broken, dead or risky. 2.0 does not have to copy it; the fa
 
 ### Security
 
-33. No auth on: reboot, shutdown, RAUC install, time zone, hostname, all `/net`, `/gpio`, `/radio` (firmware flashing), `/modem`, `/metrics`, `create-mqtt-user`, and all WebSockets including `/ws/console` (an interactive shell as `smlight`) (section 21). The server listens on `0.0.0.0:8000`.
+33. Before 1.1.1, no auth on: reboot, shutdown, RAUC install, time zone, hostname, all `/net`, `/gpio`, `/modem`, `/metrics`, `create-mqtt-user`, and all WebSockets including `/ws/console` (an interactive shell as `smlight`). 1.1.1 requires a signed-in user on all of them and checks the WebSockets' `Origin` (section 21). The server listens on `0.0.0.0:8000`.
 34. The JWT key is the same on every device (shipped `.env`); the auth cookie is not HttpOnly; the factory admin password is hard-coded in the UI and is the same bcrypt hash on every device; "enabling auth" creates a second user but does not change the factory admin password.
 35. The Unix socket is created with default permissions and grants `system@localhost` (**Inferred** reachable by any local user who can open it).
 36. Backup restore extracts with `filter="fully_trusted"` (absolute paths, `..`, any owner); `extra_dirs` accepts any directory (e.g. `/`); restore clears `/opt/smhub-services/config` (the live DB) and does not migrate the restored DB (`BE/api/routes/stream.py:307-332`).

@@ -1,6 +1,7 @@
 // Wi-Fi: radio on/off, the current network, scanning, connecting (with
-// password, security, hidden networks and static addresses) and saved networks.
-import { useEffect, useState } from 'preact/hooks';
+// password, security, hidden networks and static addresses), saved networks
+// and the hotspot (Hotspot.tsx).
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { Lock, Plus, RefreshCw, Trash, Unplug, Wifi as WifiIcon, WifiOff } from 'lucide-preact';
 import { api } from '../../api/client';
 import type { IpSettings, Wifi as WifiState, WifiConnect, WifiNetwork } from '../../api/types';
@@ -10,7 +11,7 @@ import { confirm } from '../../state/confirm';
 import { advanced } from '../../state/prefs';
 import { errorText, save, useFieldErrors } from '../../state/save';
 import { live, setLive, useLive } from '../../state/store';
-import { hubTime, useNow } from '../../state/system';
+import { features, hubTime, useNow } from '../../state/system';
 import { toast } from '../../state/toasts';
 import { Button, IconButton } from '../../kit/Button';
 import { SignalBars } from '../../kit/Bits';
@@ -19,6 +20,7 @@ import { Banner, EmptyState, Loading } from '../../kit/Feedback';
 import { Checkbox, SelectField, Switch, TextField } from '../../kit/Field';
 import { Facts, Page, Section } from '../../kit/Page';
 import { Status } from '../../kit/Status';
+import { HotspotSection } from './Hotspot';
 import { checkIp, cleanIp, IpFields } from './IpFields';
 import c from '../common.module.css';
 
@@ -42,7 +44,9 @@ function ConnectDialog({ target, onClose }: { target: { ssid: string; security: 
   const [ip, setIp] = useState<IpSettings>({ method: 'manual', addresses: [''], gateway: '', dns: [''] });
   const [busy, setBusy] = useState(false);
   const errors = useFieldErrors();
-  useEffect(() => {
+  // emptied before the dialog can take any input: a later effect would wipe what was typed in
+  // the instant it opened and leave the text on screen
+  useLayoutEffect(() => {
     setSsid('');
     setPassword('');
     setSecurity('auto');
@@ -185,52 +189,55 @@ export default function Wifi() {
                     />
                   </>
                 ) : (
-                  <p class="muted">{t('wifi.notConnected')}</p>
+                  <p class="muted">{w.hotspot.active ? t('hotspot.inUse') : t('wifi.notConnected')}</p>
                 )}
               </Section>
-              <Section
-                id="networks"
-                title={t('wifi.networks')}
-                description={w.scanned_at ? t('wifi.scanned', { when: relative(w.scanned_at, hubTime(now)) }) : undefined}
-                actions={
-                  <>
-                    <Button size="sm" icon={Plus} onClick={() => setTarget('hidden')}>
-                      {t('wifi.hidden')}
-                    </Button>
-                    <Button size="sm" variant="soft" icon={RefreshCw} busy={scanning} onClick={() => void scan()}>
-                      {scanning ? t('wifi.scanning') : t('wifi.scan')}
-                    </Button>
-                  </>
-                }
-              >
-                {networks.length ? (
-                  <ul class={c.list}>
-                    {networks.map((n) => (
-                      <li key={n.ssid} class={c.item}>
-                        <SignalBars value={n.signal} />
-                        <div class={c.itemMain}>
-                          <span class={c.itemTitle}>
-                            {n.ssid || t('wifi.noName')}
-                            {n.in_use && <span class={`${c.tag} ${c.tagAccent}`}>{t('wifi.inUse')}</span>}
-                            {n.saved && !n.in_use && <span class={c.tag}>{t('wifi.saved')}</span>}
-                          </span>
-                          <span class={c.itemMeta}>
-                            {[n.security === 'none' ? t('wifi.open') : n.security, band(n.frequency_mhz)].filter(Boolean).join(' · ')}
-                          </span>
-                        </div>
-                        {n.security !== 'none' && <Lock size={16} class={c.itemIcon} aria-label={t('wifi.secured')} />}
-                        {!n.in_use && (
-                          <Button size="sm" onClick={() => setTarget({ ssid: n.ssid, security: n.security, saved: n.saved })}>
-                            {t('wifi.connect')}
-                          </Button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p class="muted">{scanning ? t('wifi.scanning') : t('wifi.noNetworks')}</p>
-                )}
-              </Section>
+              {features.value?.hotspot && <HotspotSection w={w} />}
+              {!w.hotspot.active && (
+                <Section
+                  id="networks"
+                  title={t('wifi.networks')}
+                  description={w.scanned_at ? t('wifi.scanned', { when: relative(w.scanned_at, hubTime(now)) }) : undefined}
+                  actions={
+                    <>
+                      <Button size="sm" icon={Plus} onClick={() => setTarget('hidden')}>
+                        {t('wifi.hidden')}
+                      </Button>
+                      <Button size="sm" variant="soft" icon={RefreshCw} busy={scanning} onClick={() => void scan()}>
+                        {scanning ? t('wifi.scanning') : t('wifi.scan')}
+                      </Button>
+                    </>
+                  }
+                >
+                  {networks.length ? (
+                    <ul class={c.list}>
+                      {networks.map((n) => (
+                        <li key={n.ssid} class={c.item}>
+                          <SignalBars value={n.signal} />
+                          <div class={c.itemMain}>
+                            <span class={c.itemTitle}>
+                              {n.ssid || t('wifi.noName')}
+                              {n.in_use && <span class={`${c.tag} ${c.tagAccent}`}>{t('wifi.inUse')}</span>}
+                              {n.saved && !n.in_use && <span class={c.tag}>{t('wifi.saved')}</span>}
+                            </span>
+                            <span class={c.itemMeta}>
+                              {[n.security === 'none' ? t('wifi.open') : n.security, band(n.frequency_mhz)].filter(Boolean).join(' · ')}
+                            </span>
+                          </div>
+                          {n.security !== 'none' && <Lock size={16} class={c.itemIcon} aria-label={t('wifi.secured')} />}
+                          {!n.in_use && (
+                            <Button size="sm" onClick={() => setTarget({ ssid: n.ssid, security: n.security, saved: n.saved })}>
+                              {t('wifi.connect')}
+                            </Button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p class="muted">{scanning ? t('wifi.scanning') : t('wifi.noNetworks')}</p>
+                  )}
+                </Section>
+              )}
               {w.saved.length > 0 && (
                 <Section title={t('wifi.savedNetworks')} description={t('wifi.savedDesc')}>
                   <ul class={c.list}>

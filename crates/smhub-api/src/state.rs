@@ -23,6 +23,24 @@ pub mod limits {
     pub const PIECE: usize = 768 * 1024;
     pub const UPLOAD_MAX: u64 = 2 * 1024 * 1024 * 1024;
     pub const SESSION_DAYS: i64 = 30;
+    /// At shutdown, how long a running radio flash may still take before its helper is stopped.
+    /// Within OpenRC's `retry="TERM/30/KILL/5"`, with the helper's 3 s from SIGTERM to SIGKILL.
+    pub const FLASH_DRAIN: std::time::Duration = std::time::Duration::from_secs(24);
+    /// After the helper was told to stop, how long the flash still has to end.
+    pub const FLASH_DRAIN_STOP: std::time::Duration = std::time::Duration::from_secs(4);
+}
+
+/// Operations a restart or power-off from the API waits for (see [`Hub::power_blocker`]).
+pub const POWER_BLOCKERS: [&str; 4] = ["os_update", "radio_flash", "backup_restore", "factory_restore"];
+
+/// Where the daemon is between start and exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shutdown {
+    Running,
+    /// Stopping: no new operation starts; a running radio flash may still finish.
+    Draining,
+    /// Stopping now: a radio flash stops its helper.
+    Now,
 }
 
 /// What travels on the event bus.
@@ -73,6 +91,9 @@ pub struct Operation {
     pub finished_at: Option<String>,
     pub error: Option<String>,
     pub reboot_needed: bool,
+    /// Folders a restore left untouched (backup_restore, factory_restore; D60).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<smhub_sys::backups::Skipped>,
 }
 
 /// A session kept in memory; the store keeps only the token's hash.
@@ -90,6 +111,8 @@ pub struct Hub {
     pub bus: broadcast::Sender<BusEvent>,
     pub sessions: Mutex<BTreeMap<String, Session>>,
     pub operations: Mutex<Vec<Operation>>,
+    /// Whether the daemon is stopping (see [`Hub::drain`]).
+    pub shutdown: tokio::sync::watch::Sender<Shutdown>,
     /// Subscriber counts per resource; watchers run only while a resource has subscribers.
     pub subscribers: Mutex<BTreeMap<&'static str, usize>>,
     pub event_clients: AtomicUsize,
@@ -118,8 +141,12 @@ pub struct Hub {
     pub modem: Mutex<Option<(i64, Value)>>,
     /// API tokens by hash.
     pub tokens: Mutex<BTreeMap<String, TokenInfo>>,
+    /// One SSH change at a time: held across the lock-out check, the write and the sshd restart.
+    pub ssh: tokio::sync::Mutex<()>,
     /// The hub's own hardware.
     pub hw: crate::hw::Hw,
+    /// This boot and the ones before it (the boot record).
+    pub boot: crate::boots::Boots,
 }
 
 #[derive(Debug, Clone)]
@@ -147,6 +174,7 @@ impl Hub {
             bus,
             sessions: Mutex::new(BTreeMap::new()),
             operations: Mutex::new(Vec::new()),
+            shutdown: tokio::sync::watch::Sender::new(Shutdown::Running),
             subscribers: Mutex::new(BTreeMap::new()),
             event_clients: AtomicUsize::new(0),
             log_followers: AtomicUsize::new(0),
@@ -164,7 +192,9 @@ impl Hub {
             internet: Mutex::new(None),
             modem: Mutex::new(None),
             tokens: Mutex::new(BTreeMap::new()),
+            ssh: tokio::sync::Mutex::new(()),
             hw: crate::hw::Hw::default(),
+            boot: crate::boots::Boots::default(),
         })
     }
 
@@ -200,6 +230,9 @@ impl Hub {
     /// Start an operation. Fails with `busy` when one of the same kind and target runs, or when
     /// an OS update or restore runs (they exclude everything else).
     pub fn start_op(self: &Arc<Self>, kind: &'static str, target: Option<String>) -> Result<OpHandle> {
+        if *self.shutdown.borrow() != Shutdown::Running {
+            return Err(Error::Busy("the hub's service is stopping".into()));
+        }
         let mut ops = lock(&self.operations);
         let exclusive = |k: &str| matches!(k, "os_update" | "backup_restore" | "factory_restore");
         if let Some(r) = ops.iter().find(|o| {
@@ -220,6 +253,7 @@ impl Hub {
             finished_at: None,
             error: None,
             reboot_needed: false,
+            skipped: Vec::new(),
         };
         ops.push(op.clone());
         let excess = ops.len().saturating_sub(limits::OPERATIONS_KEPT);
@@ -244,8 +278,11 @@ impl Hub {
         if let Ok(v) = serde_json::to_value(op) {
             let _ = self.bus.send(BusEvent::Operation(Arc::new(v)));
         }
-        let st = Arc::clone(self);
-        tokio::spawn(async move { st.publish("operations").await });
+        // a handle dropped outside the runtime (at exit) changes the list without publishing
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let st = Arc::clone(self);
+            rt.spawn(async move { st.publish("operations").await });
+        }
     }
 
     pub fn operations(&self) -> Vec<Operation> {
@@ -258,6 +295,58 @@ impl Hub {
 
     pub fn running_op(&self, kind: &str) -> bool {
         lock(&self.operations).iter().any(|o| o.kind == kind && o.state == "running")
+    }
+
+    /// A running operation that a restart or power-off from the API would leave unfinished:
+    /// the exclusive ones (OS update, restores) and a radio flash. The API refuses to restart
+    /// while one runs unless the request says `force`.
+    pub fn power_blocker(&self) -> Option<&'static str> {
+        let ops = lock(&self.operations);
+        let blocks = |k: &str| POWER_BLOCKERS.contains(&k);
+        ops.iter().find(|o| o.state == "running" && blocks(o.kind)).map(|o| o.kind)
+    }
+
+    /// Completes when the daemon stops now: a radio flash then stops its helper.
+    pub fn stop_signal(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut rx = self.shutdown.subscribe();
+        async move {
+            if rx.wait_for(|s| *s == Shutdown::Now).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// Whether the daemon is stopping now.
+    pub fn stopping_now(&self) -> bool {
+        *self.shutdown.borrow() == Shutdown::Now
+    }
+
+    /// At shutdown, before the server stops: refuse new operations, give a running radio flash
+    /// up to [`limits::FLASH_DRAIN`] to finish (as 1.x does), then stop it. The service the flash
+    /// stopped is started again at the next start (`Sys::radio_leftovers`).
+    pub async fn drain(&self) {
+        self.drain_for(limits::FLASH_DRAIN, limits::FLASH_DRAIN_STOP).await;
+    }
+
+    async fn drain_for(&self, wait: std::time::Duration, then: std::time::Duration) {
+        self.shutdown.send_replace(Shutdown::Draining);
+        let flashing = || self.running_op("radio_flash");
+        if !flashing() {
+            return;
+        }
+        tracing::info!("waiting up to {} s for the radio flash to finish", wait.as_secs());
+        let until = |limit: std::time::Duration| async move {
+            let end = tokio::time::Instant::now() + limit;
+            while flashing() && tokio::time::Instant::now() < end {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        };
+        until(wait).await;
+        if flashing() {
+            tracing::warn!("the radio flash did not finish in time; stopping it");
+            self.shutdown.send_replace(Shutdown::Now);
+            until(then).await;
+        }
     }
 
     pub fn subscribe_counts(&self, rs: &[&'static str], delta: isize) {
@@ -317,6 +406,11 @@ impl OpHandle {
         self.update(|o| o.reboot_needed = true);
     }
 
+    /// The folders a restore leaves untouched.
+    pub fn skipped(&self, list: Vec<smhub_sys::backups::Skipped>) {
+        self.update(|o| o.skipped = list);
+    }
+
     pub fn finish(&self, result: &Result<()>) {
         self.update(|o| {
             o.finished_at = Some(rfc3339(now_unix()));
@@ -339,5 +433,167 @@ impl OpHandle {
     /// The operation as it is now.
     pub fn snapshot(&self) -> Option<Operation> {
         self.st.operation(&self.id)
+    }
+}
+
+/// A handle dropped while its operation still runs (its task panicked or was cancelled): the
+/// operation fails as interrupted, so it does not block its slot.
+impl Drop for OpHandle {
+    fn drop(&mut self) {
+        if self.snapshot().is_none_or(|o| o.state != "running") {
+            return;
+        }
+        tracing::warn!("operation {} ended without a result", self.id);
+        let interrupted = Err(Error::internal("interrupted"));
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.finish(&interrupted);
+        } else {
+            self.update(|o| {
+                o.finished_at = Some(rfc3339(now_unix()));
+                o.state = "failed";
+                o.error = Some("interrupted".into());
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn hub(name: &str) -> Option<(std::path::PathBuf, AppState)> {
+        let root = std::env::temp_dir().join(format!("smhub-state-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap_or_default();
+        let up = smhub_store::Upgrade { zigbee_adapter: "zstack", rtos_key: "" };
+        let store = Store::open(&root.join("backend.db"), &root.join("smhubd.db"), &up).ok()?;
+        let sys = Arc::new(Sys::new(&root, None));
+        let hub = Hub::new(sys, store, Config { version: "test".into(), upload_dir: root.join("up") });
+        Some((root, hub))
+    }
+
+    #[tokio::test]
+    async fn a_dropped_handle_fails_its_operation() {
+        let made = hub("drop");
+        assert!(made.is_some(), "the test store did not open");
+        let Some((root, hub)) = made else { return };
+        let op = hub.start_op("radio_flash", Some("1".into()));
+        assert!(op.is_ok());
+        let id = op.as_ref().map(|o| o.id().to_owned()).unwrap_or_default();
+        // a task that is cancelled (or panics) drops its handle
+        let task = tokio::spawn(async move {
+            let _op = op;
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        task.abort();
+        assert!(task.await.is_err());
+        let o = hub.operation(&id);
+        assert_eq!(o.as_ref().map(|o| o.state), Some("failed"));
+        assert_eq!(o.and_then(|o| o.error).as_deref(), Some("interrupted"));
+        // the slot is free again
+        assert!(hub.start_op("radio_flash", Some("1".into())).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_finished_handle_keeps_its_result() {
+        let made = hub("finish");
+        assert!(made.is_some(), "the test store did not open");
+        let Some((root, hub)) = made else { return };
+        let op = hub.start_op("radio_flash", Some("1".into()));
+        assert!(op.is_ok());
+        if let Ok(op) = op {
+            let id = op.id().to_owned();
+            op.finish(&Ok(()));
+            drop(op);
+            assert_eq!(hub.operation(&id).map(|o| o.state), Some("succeeded"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn restarting_waits_for_long_operations() {
+        let made = hub("power");
+        assert!(made.is_some(), "the test store did not open");
+        let Some((root, hub)) = made else { return };
+        assert_eq!(hub.power_blocker(), None);
+        let install = hub.start_op("app_install", Some("x".into()));
+        assert_eq!(hub.power_blocker(), None, "an app install does not block");
+        let flash = hub.start_op("radio_flash", Some("1".into()));
+        assert_eq!(hub.power_blocker(), Some("radio_flash"));
+        if let Ok(op) = &flash {
+            op.finish(&Ok(()));
+        }
+        assert_eq!(hub.power_blocker(), None, "a finished flash does not block");
+        if let Ok(op) = &install {
+            op.finish(&Ok(()));
+        }
+        let update = hub.start_op("os_update", Some("2.1".into()));
+        assert_eq!(hub.power_blocker(), Some("os_update"));
+        drop(update);
+        assert_eq!(hub.power_blocker(), None, "an interrupted update does not block");
+        let restore = hub.start_op("backup_restore", None);
+        assert!(restore.is_ok());
+        assert_eq!(hub.power_blocker(), Some("backup_restore"));
+        drop(restore);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_flash() {
+        let made = hub("drain");
+        assert!(made.is_some(), "the test store did not open");
+        let Some((root, hub)) = made else { return };
+        let op = hub.start_op("radio_flash", Some("1".into()));
+        assert!(op.is_ok());
+        // a flash that ends by itself after 300 ms
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if let Ok(op) = op {
+                op.finish(&Ok(()));
+            }
+        });
+        hub.drain_for(Duration::from_secs(5), Duration::from_secs(1)).await;
+        assert!(!hub.running_op("radio_flash"));
+        assert!(!hub.stopping_now(), "the flash finished in time");
+        assert!(hub.start_op("app_install", Some("x".into())).is_err(), "no new operation while stopping");
+        let _ = task.await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_a_flash_that_takes_too_long() {
+        let made = hub("stop");
+        assert!(made.is_some(), "the test store did not open");
+        let Some((root, hub)) = made else { return };
+        let op = hub.start_op("radio_flash", Some("2".into()));
+        assert!(op.is_ok());
+        let stop = hub.stop_signal();
+        let task = tokio::spawn(async move {
+            stop.await;
+            if let Ok(op) = op {
+                op.finish(&Err(Error::Unavailable("stopped".into())));
+            }
+        });
+        let started = std::time::Instant::now();
+        hub.drain_for(Duration::from_millis(300), Duration::from_secs(2)).await;
+        assert!(hub.stopping_now());
+        assert!(!hub.running_op("radio_flash"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let _ = task.await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn shutdown_without_a_flash_is_immediate() {
+        let made = hub("idle");
+        assert!(made.is_some(), "the test store did not open");
+        let Some((root, hub)) = made else { return };
+        let started = std::time::Instant::now();
+        hub.drain().await;
+        assert!(started.elapsed() < Duration::from_millis(100));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

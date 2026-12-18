@@ -1,7 +1,7 @@
 # Verification
 
-How `smhub-services` and `smhub-ui` 2.0 (version 2.0.3, package version
-2.0.3-1) are checked, and what holds today: the checks,
+How `smhub-services` and `smhub-ui` 2 (version 2.1.0, package version
+2.1.0-1) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -31,7 +31,7 @@ back what it changes.
 
 | Script | Covers |
 |---|---|
-| `ui/tests/pages.spec.ts` (`npm test`, Playwright) | every page at both levels, on a phone (Pixel 7) and a desktop (1366×860), with an axe check for WCAG 2.2 A and AA on each; app pages and their tabs, an app inside the hub, dialogs; old `/#/` addresses, the command palette, the phone's More sheet, a setting saved and undone, the dark theme, Ukrainian; the first-run setup with `SMHUB_TEST_SETUP=1` on a hub in its first-run state |
+| `ui/tests/pages.spec.ts` (`npm test`, Playwright) | every page at both levels, on a phone (Pixel 7) and a desktop (1366×860), with an axe check for WCAG 2.2 A and AA on each; app pages and their tabs, an app inside the hub, dialogs; old `/#/` addresses, the command palette, the phone's More sheet, a setting saved and undone, the add-on modules on Settings → System against the hub's features, the dark theme, Ukrainian; the first-run setup with `SMHUB_TEST_SETUP=1` on a hub in its first-run state |
 | `ui/tests/clickthrough.mjs` | every action the page tests leave out, with real clicks and typing in Chromium (see [Pages and actions](#pages-and-actions)); `APPS=a,b` limits its every-app step |
 | `ui/tests/stale-state.mjs` | that the live state ends right when a service is stopped or started while other requests keep the hub's status busy |
 | `ui/tests/load-timing.mjs` | requests and bytes before the home page is usable, time to usable with an empty and a warm cache, requests while a page stays open |
@@ -105,7 +105,7 @@ Two kinds of build of 2.0 are tested:
 | App HTTPS ports in stunnel | unchanged (`app-zigbee2mqtt.conf` 28080, `app-zeesm.conf` 28787) |
 | The OS image's readiness check (`api-ready`) | passes |
 | Restart, and stop and start repeatedly | pass; the init script removes the readiness socket that OpenRC 0.63 leaves behind (D48) |
-| Reboot | smhubd ready 325 ms after it starts, about 4 s into boot; `api-ready` passes about 12 s into boot |
+| Reboot | smhubd ready 0.35 s after it starts, 35 s after the kernel starts; `api-ready` passes at 44 s (both by the kernel's uptime, from the boot record) |
 | A browser with the 1.x UI in its cache | shows the 1.x sign-in form; its Login button reloads into the new UI (D51) |
 
 ### Going back to 1.x and forward again
@@ -150,11 +150,11 @@ in a path.
 | Home | arrange (move a card, hide a card, done), the layout saved and reset; start and stop an app from its card; dismiss the open-hub notice; "Stop Tailscale" asks first and warns that the page comes through Tailscale (cancelled) |
 | Shell | sidebar collapse and expand; simple and advanced level from the sidebar and from a page; Ctrl+K, type, Enter |
 | Phone (390×844) | bottom bar, the More sheet, no sideways scrolling |
-| Apps | check for updates (`opkg update`); install Matterbridge from its page, stop, start, remove; reset a test app's settings; Zigbee2MQTT: watchdog, start with the hub, a setting saved to the database and `configuration.yaml` and put back, log and changelog tabs; Zeesm's own page inside the hub |
+| Apps | check for updates (`opkg update`); install Matterbridge from its page, stop, start, remove; reset a test app (Node-RED, installed for it), and the refusal for an app whose package does not ask for a reset; Zigbee2MQTT: watchdog, start with the hub, a setting saved to the database and `configuration.yaml` and put back, log and changelog tabs; Zeesm's own page inside the hub |
 | Network | Wi-Fi: scan, radio off and on, join a network that does not exist (a clear message, no profile left); VPN: fill in and save, import a `.conf`, remove (only a test network routed); LTE: refresh, power on, reset the modem |
 | Radios | write coordinator firmware 20250325 to the CC2652P from the page (30 s) |
 | Updates | check now; the test channel (asks first) and back to stable; automatic updates on and off |
-| General | a new host name, then the old one back; time zone searched, chosen and put back |
+| General | a new host name, then the old one back; time zone searched, changed to another zone and put back |
 | Sign-in and accounts | set a password; another browser is refused and shown the sign-in page; a wrong password is refused; sign in; sign out; add an account, change its password, remove it; stop asking for a password |
 | Appearance and regional settings | Ukrainian and back; dark theme; imperial units; the theme button's cycle; preferences put back |
 | MQTT | add and remove a broker account; port 1884 and back; with Zigbee2MQTT running, it reconnects after each save, and turning the password requirement on asks first (cancelled) |
@@ -162,7 +162,7 @@ in a path.
 | Backups | make and download one (21 KB); choose that file, its details are shown, restore; apps stop and start again, the daemon reopens the database; the database is identical afterwards |
 | USB | host and back to device |
 | SSH | root sign-in off and on; add and remove a key whose fingerprint contains `/` |
-| Serial bridge | share `/dev/ttyS2` on TCP 6638, check that the port accepts connections, start, stop, remove |
+| Serial bridge | share `/dev/ttyS2` on a TCP port the hub does not share yet, check that the port accepts connections, start, stop, remove; a bridge that was stopped is left stopped |
 | System | power off asks first (cancelled); restart the hub: it answers again after 93 s and the open page reconnects by itself |
 | Terminal | a command typed on the page runs as `smlight` |
 | Files | new folder, an upload of 1.2 MB in pieces, rename, download (same size), delete the folder |
@@ -254,7 +254,7 @@ The daemon, on the hub:
 | Threads | 2, idle and busy | every build |
 | CPU, idle, no browser | 1 tick of 10 ms in 600 s: 0.002 %; with the hardware modules 0 ticks in 60 s | builder-image builds |
 | CPU while the hub drives the ring | an effect 0.7–0.8 % of a core (25 frames a second); a steady colour is written once, then 0 ticks in 20 s | builder-image build, `/proc` over 20 s |
-| Ready after the process starts | 325–359 ms; about 4 s into boot | builder-image build |
+| Ready after the process starts | 325–366 ms; 35.1–35.5 s after the kernel starts (four restarts) | builder-image build; the kernel's uptime, not log times: after a restart the hub's clock starts from a saved time and runs behind until NTP sets it, within the first minute |
 | A simple GET on the hub | 3.5 ms straight to smhubd, 5.6 ms through nginx (median of 20) | `measure.sh` |
 | One full read of service state | 25 ms from `/run/openrc` (`rc-status -a` takes 0.31 s of the core on an idle hub) | builder-image build |
 | The whole system after boot | 103 MB used of 488 MB | builder-image build without the hardware modules |
@@ -265,13 +265,13 @@ The web UI:
 
 | What | Result | Method |
 |---|---|---|
-| First load, uncompressed as nginx sends it | 273 KB in 4 files (budget 400 KB) | `npm run build` size report |
-| Requests before the home page is usable | 6 and one WebSocket, 231 KB | `load-timing.mjs`, empty cache |
+| First load, uncompressed as nginx sends it | 280 KB in 6 files (budget 400 KB) | `npm run build` size report |
+| Requests before the home page is usable | 6 and one WebSocket, 271 KB | `load-timing.mjs`, empty cache |
 | Requests while a page stays open 60 s | none (live data comes over the one WebSocket) | `load-timing.mjs` |
 | Home page usable, empty browser cache | 0.22–0.40 s over the local network, 0.43–0.63 s over Tailscale | `load-timing.mjs`, 3 and 4 runs |
 | Home page usable, warm cache | 0.30–0.50 s over the local network, 0.34–0.63 s over Tailscale | the same |
 | First visit right after smhubd starts | 3.0 s: every cache on the hub is cold | the same |
-| JavaScript heap | 2.1 MB, the same in English, Ukrainian, German, Hebrew and Chinese | Chromium |
+| JavaScript heap of the home page | 2.4 MB after load, 2.8 MB once the live charts hold their 60 points; DOM nodes and listeners do not grow over four minutes | Chromium, after a forced collection |
 | A language other than English | one download of its own file, loaded when chosen: 66–121 KB as built (Ukrainian 100 KB, Thai 121 KB, Chinese 66 KB) | `npm run build` |
 | UI files on flash | 3.2 MB with all 31 languages; 0.97 MB with English and Ukrainian | `npm run build`, release build (no UPS page) |
 | Accessibility | axe finds no WCAG 2.2 A or AA problem on any page, phone and desktop | `pages.spec.ts` |
@@ -307,6 +307,251 @@ Radios is the one slower route in 2.0: its answer also names the app that
 holds each radio, found by scanning open files. `compare.sh` counts the
 backend's own CPU and that of the commands it runs separately.
 
+### 2.0.4: the December 1.x fixes
+
+Checked on the development hub with the 2.0.4-1 packages; the rest of this
+page still describes 2.0.3-1 where it names a version.
+
+| Check | Result |
+|---|---|
+| `opkg install` of 2.0.4-1 over 2.0.3-1, no `--force` | 17 s; the database rows, `sshd_config` and `mosquitto.conf` unchanged; Tailscale and sshd up |
+| WebSockets through nginx (http) and stunnel (https): `/ws/v2/events` and `/ws/v2/terminal` | `Origin` naming the hub: 101; no `Origin`, or `http://evil.example`: 403; a Bearer token without `Origin` reaches sign-in (401 for a wrong token); plain `GET`s with a foreign `Origin` still 200; the 1.x readiness address answers |
+| SSH keys on the real sshd | a valid Ed25519 key: added, signs in as the device user; `ssh-ed25519 AAAA`, a key with options in front, `ssh-dss`, a type that does not match the blob, a no-break space as separator: all 422 with the reason |
+| SSH lock-out rules | with password sign-in off: a password login is refused by sshd, the key signs in, deleting the last usable key is 422, turning public keys off too is 422; password sign-in back on, `sshd -T` confirms |
+| `sshd_config` after the round of changes | only the toggled line changed, turned on in place (`#PasswordAuthentication yes` → `PasswordAuthentication yes`); mode and the rest of the file kept |
+| Radio 1 (CC2652P, held by an app), flash with the current firmware | 35 s: the app stopped (`radio-1.stopped` and `radio-1.fw` written), flashed, the app started again, both files removed; a third flash 25 s |
+| Daemon restarted while radio 1 was being written (1 %) | the daemon waited for the flash ("waiting up to 24 s"); `rc-service restart` returned after 20 s; no operation, helper or file left; the app running |
+| Daemon restarted while a flash hung in the helper's probe (radio 2) | after 24 s the helper was stopped; restart returned after 25 s; nothing left behind |
+| Start-up marker | with `radio-2.stopped` naming zigbee2mqtt and a leftover `radio-2.fw`, the restarted daemon started zigbee2mqtt, removed both files and logged it |
+| Radio 2 (EFR32MG21) | still fails in the helper's probe, as recorded above for 2.0.3 and 1.x; the operation ends failed with the helper's message |
+| MQTT page saved without a change | `mosquitto.conf` byte-identical; mosquitto kept running; the registry's system row `allow_anonymous` is `true` |
+| `/etc` on the hub | no symlinked configuration file (`mtab` and `os-release` only), so replacing a file atomically changes no link |
+| The UI in a browser on 2.0.4 | the live dot says Live; from the page, `/ws/v2/terminal` answers with the device user's prompt, `/ws/v2/logs/smhub-services` streams, `/ws/v2/events` opens; no console error |
+| 1.1.1-1 / 1.0.7-1 from the feed, then 2.0.4 and back (`--force-downgrade` for 1.x) | to 1.1.1 in 2.5 min, its API after 46 s; to 2.0.4 in 17 s; rows kept each way |
+| The factory account disabled in 1.1.1 (sign-in on, an owner account made there), then 2.0.4 | sign-in stays required; the disabled account is refused; the owner signs in; the account list marks the factory account as disabled |
+| ... sign-in turned on in 2.0.4 with the factory account chosen | the account is active again and signs in |
+| ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
+
+
+### 2.1.0: install as an app, live traffic, memory and CPU by app, the boot record
+
+Checked on the development hub with the 2.1.0-1 packages, against 2.0.4-1 on
+the same hub the same night. The daemon's CPU is read from `/proc/<pid>/stat`
+(`utime` + `stime`, ticks of 10 ms); "the dashboard open" is a real Chromium
+on the home page, which is what starts the 3 s metrics reading (D17).
+
+| Check | Result |
+|---|---|
+| `opkg install` of 2.1.0-1 over 2.0.4-1, no `--force` | 11 s; data and configuration unchanged; Tailscale and sshd up |
+| `/manifest.json` and the icons through nginx | 200, `application/json`; the 192 and 512 px icons, the maskable icon and the Apple touch icon 200, `image/png` |
+| Install as an app | Chrome 159 on Windows offers "Install" and opens the UI in its own window, from the development machine's `localhost`. Not tried on a phone, and not over the hub's plain `http://` address |
+| `duplex` of the wired interface | `full`, as `/sys/class/net/eth0/duplex` reads |
+| Traffic totals | `rx_bytes` and `tx_bytes` of each interface equal `/proc/net/dev` at the same moment; `lo` is left out |
+| Traffic rates | null in the first reading, a figure from the second; the Network card shows both directions and a sparkline per interface (wired 2 kB/s down, 1.5 kB/s up on the idle hub) |
+| Memory per service | equals the resident memory of the service's processes summed by hand from `/proc`: Tailscale 74.9 MB in 2 processes, the broker 6.8 MB in 2, mosquitto 3.6 MB in 1 |
+| The "By app" list | installed apps by name, `smhub-services` as "SMHUB web interface", everything else as "Linux system"; at the advanced level that row opens into its services |
+| "SMHUB web interface" | 7.6 MB with no page open: the daemon 6.3 MB and OpenRC's supervisor 1 MB. 16.7 MB in 3 processes while a page is open: `nmcli monitor`, which the daemon runs only then, holds 8.9 MB |
+| The rows add up to more than "Memory used" | yes, by design and said on the card: the kernel has no `smaps`, so each program's shared pages count in full in every program that maps them. On this hub the rows sum to about 300 MB with 169 MB used, most of it an app of 13 processes that share one binary |
+| CPU of the daemon, no page open | 0 to 1 tick in 60 s, as 2.0.4: nothing is read while nobody looks |
+| CPU of the daemon, the dashboard open | 0.34 % of the core (48 ticks in 140 s); 2.0.4: 0.10 % (6 ticks in 60 s) |
+| One metrics reading | 7 ms when the process list comes from memory, about 60 ms when it is read again (at most every 10 s); 2.0.4: 5.3 ms |
+| Memory of the daemon | RSS 5.7 MB idle, 6.1 MB with the dashboard open; 2.0.4: 5.9 and 6.1 MB |
+| Browser tests against the hub's own UI, final packages | 146 passed, 4 skipped, none failed, in one pass of 7.9 minutes: every page at both levels, the dialogs and the shell tests, desktop and phone; no accessibility finding |
+
+Why the process list is read at most every 10 s: on this hub opening one
+`/proc/<pid>/stat` costs about 0.33 ms, and there are about 150 processes, 77
+of them kernel threads. Read in every 3 s reading, that was 2.0 % of the core
+(127 ms a reading). Kernel threads hold no memory of their own and are read
+once a minute; the services' process ids are kept until OpenRC's records
+change.
+
+The boot record, on the same hub with the packages built from the final
+code. Times "after the kernel starts" are the kernel's uptime
+(`/proc/uptime`), read by the daemon at the moment named.
+
+| Check | Result |
+|---|---|
+| The update itself (the daemon starts in a running boot) | one row for the running boot, without a ready time (`ready_s` is null); no restart counted |
+| `rc-service smhub-services restart`, and a package update later in a boot | no new row; the log says `boot record at stop: runlevel default, planned false`; the counts do not move |
+| Restart from the page (Settings → System → Restart the hub) | the boot that ended is marked planned by the API call; the new boot: ready after 35.4 s, `api-ready` at 43.7 s; "Restarts, last 30 days" one more, none unexpected |
+| `reboot` over SSH | the boot that ended is marked planned from OpenRC's runlevel at the stop signal, with its uptime to the second (416.8 s); ready after 35.1 s, `api-ready` at 43.5 s |
+| `reboot -f` over SSH | on this OS it still stops the services (the daemon got its stop signal 5 s later), so it is a planned restart, and is recorded as one; ready after 35.1 s |
+| A restart the software does not see coming (`echo b > /proc/sysrq-trigger` after `sync`: the kernel restarts at once) | the boot that ended stays not planned; the new boot counts as unexpected: "4, 1 unexpected" on the card, and Home says "One thing needs your attention: The hub restarted unexpectedly at 4:20 AM"; ready after 35.5 s |
+| The time of that restart | right (02:20:18 UTC, 13 s after the command) although the hub's clock still showed 02:17 when the daemon started: the API takes it from the clock at the time of asking |
+| The hub's clock at start | after a clean restart it starts where it stopped, about 33 s behind; after the forced one 3 minutes behind (the time is saved now and then, not at a crash); NTP sets it within the first minute (the API gave the right time 62 to 66 s after the kernel started) |
+| Everything else after each of the four restarts | the same OS slot, both slots good, boot counters unchanged; every service, app, radio, kernel module and the hardware report as before the first one |
+| The heartbeat, 30 minutes after the daemon started | one write at an uptime of 1,835.8 s: the row's latest uptime, and the boot's start set right (02:17:22 from the saved clock became 02:20:18) |
+| What one heartbeat writes to flash | 68 KiB: 50 such updates on a copy of the database on the same partition wrote 6,816 and 6,808 sectors of 512 bytes, with nothing written in the idle seconds after. 48 a day make 3.3 MiB |
+| A pulled plug (power off for about 10 s; on an OS test build) | the boot that was cut stays not planned and the new one counts as unexpected: "20, 1 unexpected" on the card, and Home says "One thing needs your attention: The hub restarted unexpectedly at" the time the hub came back (06:55:11 UTC); ready after 35.7 s, `api-ready` at 44.0 s |
+| The clock and the record after the pulled plug | the hub started with the time of its last clean shutdown, 2 h 22 min behind, and NTP set it between 54 and 56 s after the kernel started; the time in the warning was right all the same. The new boot got its own row by the kernel's boot id: by the clock its start was stored 32 s from the start of the boot before. `uptime_longest_s` holds the cut boot's last heartbeat, 7,229 s of about 8,500 s: a power cut is known to the last half hour |
+| Everything else after the pulled plug | the same OS slot, both slots good, boot counters unchanged, services as before; the data partition recovered its last writes at mount, no file system or storage errors in the kernel log |
+
+Where the 35 s go on this hub (kernel log and OpenRC's log of one boot): the
+kernel hands over to init at 4.4 s, udev starts at 11.5 s, the Wi-Fi module
+is up at 16 s, the second core's firmware at 25 s, and OpenRC starts
+`smhub-services` at 34.8 s; the daemon answers 0.35 s later. The OS's
+`api-ready` service starts after that and passes at once.
+
+### 2.1.0: the packages as built for release
+
+The packages built from the final code, installed on the development hub over
+the build of the section above. They add the Wi-Fi hotspot (hidden where the
+OS cannot run one), the add-on modules line and the dialog correction below;
+the daemon is the one the second hub got.
+
+| Check | Result |
+|---|---|
+| `opkg install --force-reinstall` | exit 0; no new boot row; services, files, tables and 23 API reads as before, plus the hotspot fields |
+| The hotspot on an OS image that cannot run one | `features.hotspot` is false and the section is not shown; `PATCH /wifi` with a hotspot answers 501 `not_supported` and changes nothing |
+| Add-on module detection across a restart of the daemon | the same before and after: 4G and Z-Wave fitted, PoE not |
+| `api_write_test.py`, 15 of its 16 steps (not the Zigbee2MQTT settings) | 112 checks, 0 failed, with the install and removal of Matterbridge |
+| Browser tests against the hub's own UI | 150 passed, 8 skipped, none failed, in one pass of 8.4 minutes; no accessibility finding |
+| `clickthrough.mjs`, 17 of its steps | 69 checks, 0 failed: apps (check for updates; install, start, stop, remove), Wi-Fi, VPN, General, Appearance and regional settings, MQTT, ESPHome, serial bridge, terminal, files, logs, command palette, phone layout, sign-in and accounts, System |
+| The serial bridge's file (D58) on the hub | two ports written in ser2net's own format: both accept connections after the save, and again after stop and start |
+| Restart from the page | answers again after 94 s and the open page reconnects; the boot that ended is marked planned; ready after 36.0 s, `api-ready` at 44.3 s; "25, 1 unexpected" |
+| To 1.1.1-1 / 1.0.7-1 from the feed and back (`--force-downgrade` for 1.x) | to 1.1.1 in about 2 min, its API after 42 s, its own sign-in on the open hub 200, its page 200; back to 2.1.0-1 in about 10 s, answering at once; the Python environment removed again |
+| The database over that round trip | every table the same, apart from `updated_at` on the two app rows that every start of the daemon writes; no boot row added |
+| The hub after all of it | as found, compared against a snapshot: services, network profiles, `sshd_config`, `mosquitto.conf`, Zigbee2MQTT's file, tables, preferences. One more planned restart in the boot record; the serial bridge's file rewritten by its save with the same one port |
+
+The click-through found one defect, corrected in these packages: text entered
+in the instant the hidden-network dialog opens stayed on screen but was wiped
+from the dialog's state, so Connect stayed disabled; the hotspot dialog had
+the same pattern and would have saved the old name. No person types that
+fast. A script does, and tripped on it once in eight runs. The browser test
+"a dialog keeps what is typed in the instant it opens" fails on the build
+before and passes on this one.
+
+`clickthrough.mjs` is corrected in five places, where it assumed things that
+no longer hold or that a hub in use does not have: the time zone list has each
+zone once (`UTC`, not `Etc/UTC`), so the step changes to another zone and
+back to the hub's own; the preview shows 1.5 km in feet, not miles; Home's
+heading after sign-in may be "One thing needs your attention"; the serial
+bridge step takes a TCP port the hub does not share yet, and leaves a bridge
+that was stopped stopped (a save restarts ser2net and so starts it); and a
+failed click in the Wi-Fi step no longer ends the whole run later.
+
+### 2.1.0: the packages with the hotspot channel set
+
+The packages built after the hotspot got its fixed channel (D61). Compared file
+by file with the build of the section above, only the daemon and the changelog
+differ. Installed on the development hub, on the released OS 1.0.2.
+
+| Check | Result |
+|---|---|
+| An OS update to a test build before this, whose package step updates packages from the feed | it left the 2.1.0-1 packages and their daemon in place; the six restarts around it are all recorded as planned |
+| `opkg install --force-reinstall` | exit 0; the daemon is the new one; no new boot row |
+| `api_write_test.py`, 15 of its 16 steps | 110 checks, 0 failed |
+| The hub after it | configuration files the same byte for byte; services, tables, settings and 23 API reads as before |
+| The channel itself | by unit tests only, at the `nmcli` command; OS 1.0.2 cannot run a hotspot |
+
+### 2.1.0: the owner of an app's settings file, and live app and network details
+
+The last two changes before the release: saving an app's settings keeps the
+file's owner (GitHub issue 17), and the network rates and the use by app are
+read only while "Live app and network details" is on (D62). Checked on the
+development hub, on OS 1.0.2.
+
+| Check | Result |
+|---|---|
+| Issue 17 with the build before, Zigbee2MQTT stopped, its file only for its owner to read (0600) | one save of its settings: the file belongs to root, and the device user, as whom Zigbee2MQTT runs, cannot read it |
+| The same file when the new build starts | given back to the owner of its folder, with a line in the log; the device user can read it |
+| A save with the new build | the owner and the mode stay |
+| `api_write_test.py`, all 16 steps | 125 checks, 0 failed; `configuration.yaml` and `mosquitto.conf` the same byte for byte; Zigbee2MQTT not started by any of it |
+| The setting on a hub that never had it | off: no traffic, no programs |
+| The daemon's CPU while the metrics are read every 3 s, as an open page makes it do | on 0.35 and 0.36 % of the core, off 0.13 and 0.15 % (21 and 22, 8 and 9 ticks of 10 ms in about 60 s); a reading answers in 12.4 ms on, 5.5 ms off |
+| Browser tests against the hub's own UI, final packages | 152 passed, 8 skipped, none failed, in one pass of 8.6 minutes; they turn the setting on through its notice, cancel it once, and turn it off in the settings |
+| The hub after it | configuration files the same byte for byte; services, tables, settings and 23 API reads as before |
+
+### 2.1.0: two hubs without power for two hours
+
+Both hubs of the sections around this one lost power at the same moment, for
+just under two hours, with the packages installed: the development hub while it
+ran, the second hub while it was shutting down for a restart.
+
+| Check | Result |
+|---|---|
+| The development hub's data | packages, network profiles, `sshd_config`, `mosquitto.conf`, the serial bridge's file, Zigbee2MQTT's file and the 1.x tables as before the cut; both databases pass SQLite's integrity check; 23 API reads as before, apart from the boot record, an IPv6 address and the Wi-Fi networks in range |
+| The daemon's start | ready after 35.6 s, `api-ready` at 44.0 s, no warning in its log |
+| The boot record of the hub that was cut while running | "26, 2 unexpected"; the time it came back is right (12:19:28 UTC), although the hub's clock started more than two hours behind |
+| The stored start of that boot | 10:11:12 UTC from the saved clock, corrected to 12:19:27 by the half-hour write at an uptime of 1,836 s |
+| The boot record of the hub that was cut during a restart | the restart had been asked for, so the boot counts as planned: "2, none unexpected"; ready after 35.5 s |
+| `api_write_test.py` afterwards, 15 of its 16 steps | 108 checks, 0 failed (two checks for each log file, and the logs are in RAM, so there are fewer right after a start) |
+| Browser tests afterwards, against the hub's own UI | 150 passed, 8 skipped, none failed |
+| `clickthrough.mjs` afterwards, 17 of its steps in one pass | 70 checks, 0 failed, ending with a restart from the page: it answers again after 91 s, the open page reconnects by itself, and the record counts the restart as planned ("27, 2 unexpected") |
+| The development hub after all of it | configuration files the same byte for byte, every setting as before the tests |
+
+The OS's `net-online` service gave up at this start: it waits 30 s for an
+answer from the internet, and the Ethernet link was up only 43.6 s after the
+kernel started. `factory-reset-online` needs it and did not run, which changes
+nothing unless a factory reset is pending.
+
+### 2.1.0 on a second hub: the update from 2.0.0-2
+
+The 2.1.0-1 packages as they were one commit earlier (without the dialog
+correction; the same daemon) on a second hub that had never run anything
+newer than 2.0.0-2 from the development feed: an Essential on the 1.0.2 release,
+with the stock MQTT configuration, the factory time zone, no sign-in, and an
+app in daily use that is not from the feed. Nothing on it was prepared for
+the test.
+
+| Check | Result |
+|---|---|
+| `opkg install` of 2.1.0-1 over 2.0.0-2, no `--force` | exit 0; the daemon stopped for 7 s and answered 0.5 s after its start; no restart of the hub |
+| Data and the OS after the update | every table of `backend.db` the same but one row (below); `sshd_config`, `mosquitto.conf`, the feed configuration and the network profiles byte for byte the same; every service in the state it had; the other app answered throughout |
+| The one row that changed | the registry's system row `allow_anonymous` went from `false` to `true`, which is what the stock `mosquitto.conf` does (no listener line: local only, anonymous) and what the MQTT page now shows; the file itself is untouched |
+| The daemon's own database | from format 2 to 3: the `boots` table with one row for the running boot, without a ready time |
+| API reads, 23 of them, before and after | the same values; new are `service` per app, `duplex` per interface, `system.boot`, the `hotspot` and `module_slots` features; `root_login` is `on` where it was `true`; the USB list no longer shows the controller's own root hub |
+| `api_write_test.py`, 13 of its 16 steps | 0 failed. Left out on this hub: the MQTT step and the Zigbee2MQTT settings step, which rewrite files that are still as shipped here, and the app install |
+| WebSockets through nginx and stunnel | open with the page's own `Origin`, over `http` and `https`; refused with 403 without an `Origin` and from another site |
+| The factory time zone | the image ships `Etc/UTC`. It is shown and kept as it is; saved again after another zone it becomes `UTC`, the same zone under the name the list has |
+| Browser tests against the hub's own UI | 148 passed, 8 skipped, none failed, in one pass of 8.1 minutes; no accessibility finding. Skipped: the four of every run (first-run setup on both projects, the palette's keyboard shortcut on a phone, the phone navigation on a desktop) and the hotspot dialog at both levels on both projects, because this OS image cannot run a hotspot |
+| The OS release list after the daemon's restart | empty until the first check a few minutes later, then the same six releases as before |
+| The hub after the tests | as found, compared against a snapshot taken before the install: services, files, tables (test rows put back), time zone; no restart of the hub; the other app answered throughout |
+
+The test itself had four faults that this hub showed, now corrected in
+`api_write_test.py`: its WebSockets sent no `Origin` (refused since D43); it
+expected a zone under an old name to come back letter for letter; it left the
+theme column that 1.x reads on "dark" when the hub's theme was automatic; and
+it took the feed channel from the wrong place in the answer, so a hub on the
+development channel would have been left on the stable one. It now switches
+to the other channel and back.
+
+### 2.1.0: the 1.x issues that also apply to 2.x
+
+Checked on the development hub with 2.1.0-1 packages built from the commit
+that merged these fixes, through the API and over SSH. The hub's state was
+saved first and put back afterwards. Three later changes are not checked on
+the hub: a reset that keeps the "start with the hub" choice, the row of a
+package removed when no feed lists it, and the preview of the factory backup.
+
+| Check | Result |
+|---|---|
+| "Reset app" for Tailscale, the hub's own package and an app whose package does not ask for it | 403, nothing stopped, no folder touched; only Zigbee2MQTT reports `can_reset` |
+| Zigbee2MQTT reset (it was stopped) | 200 in 3 s; its data folder holds only the package's default configuration, owned by the device user; it stayed stopped. Its setup script put the service back into the default runlevel, which is why a reset now puts that choice back |
+| Dry run of a backup 1.x made on this hub | accepted: four folders, none skipped; the hub's GNU tar is 1.35 |
+| Restore of a backup made by the OS's `factory-reset --backup-only` | the hub's settings, Zigbee2MQTT's data and Tailscale's state emptied and written again in 12 s; the apps, the broker and Tailscale stopped and started; the daemon restarted; the hub stayed reachable |
+| Dry run of a backup that names `/etc`, a folder under `/opt/firmware`, an installed app's folder and the folder of an app that is not installed | `/etc` and the `/opt/firmware` folder skipped as system; the other two accepted |
+| Dry run of a backup with a file under `/usr/bin` that its metadata does not name | 422 with the file's name; nothing changed |
+| MQTT page with a second listener added by hand to `mosquitto.conf` | port 1883 to 1884: only the first listener's line changed, the second listener and its option kept, both ports listening; back to 1883: the file byte-identical again |
+| MQTT page with a port that is taken | 422 `mqtt_not_started`; the previous file back and the broker running on it |
+| Root sign-in over SSH: key only, off, on | `sshd -T` says `prohibit-password`, `no`, `yes`; one line changed in place each time, `sshd_config` byte-identical after the round; key only together with key sign-in off: 422 on `root_login` |
+| File manager: saving through a link that leads nowhere, and through one that leads to `/etc` | 403 both; no file made, the target unchanged; a link inside the folder saves and reads |
+| A folder download the client drops after 2 s (19 MB folder) | no `tar` process left |
+| Serial bridge with one device twice, and one TCP port twice | 422 on the second entry's field; the settings unchanged |
+| USB page | lists the external hub only; `lsusb` also shows the controller's root hub |
+| A list file of a feed that is not configured | its package is not offered; with the feed configured it is; without both it is gone |
+| A package that appears in opkg's status outside the UI (one a feed lists) | its settings show their defaults within seconds and a save answers 200, with no restart of the daemon; removed from the status, its row is not installed and its HTTPS entry is gone |
+| Restart and power off while a radio flash runs | 409 `busy` for both; the hub did not restart |
+| The restart note in `/run` (written by hand) | `/run` is a tmpfs; `restart_pending` reports the version, still after a restart of the daemon, and not once the file is gone |
+| Home, "This hub" | "Add-on modules: 4G, Z-Wave, and PoE" |
+
+Not checked on a hub: a flash to another kind of firmware (the hub's only
+working radio carries a Zigbee network), an OS update for the restart note,
+the embedded page waiting for its app and following the theme (no app with a
+page was running), the message after updating smhub-services from the UI (no
+newer version in a feed), a restore of an uploaded backup for real, and the
+question before a modem reset.
+
 ## Coverage against 1.x
 
 Every page of the 1.x UI (`frontend/src`) is compared with the 2.0 UI and API
@@ -335,10 +580,10 @@ popovers (never drawn); Settings → Apps (no data, no save).
 | | service status | Home's apps card; Tools → Services (advanced) |
 | | CPU, memory, uptime, load | Home (load at the advanced level) |
 | | storage, SD card | Home |
+| | add-on modules fitted (4G, Z-Wave, PoE) | Home's system card, Settings → System |
 | | network interfaces (IPv4, IPv6, MAC) | Home, Network (MAC at the advanced level) |
 | | USB mode and devices | Peripherals → USB (advanced); no home card |
 | | model, host name, radios | Home |
-| | add-on modules fitted | partly: see [What 2.0 does not do](#what-20-does-not-do-that-1x-does) |
 | Settings | sign-in on and off, change a password | Settings → Accounts |
 | | host name, time zone, advanced mode, SD card config | Settings → General; the level is per user |
 | | backups: include home, extra folders, create, restore | Settings → Backups (extra folders advanced) |
@@ -347,13 +592,13 @@ popovers (never drawn); Settings → Apps (no data, no save).
 | | Wi-Fi: status, scan, connect (hidden, security, static IP), disconnect, forget | Network → Wi-Fi (static IP advanced) |
 | | Ethernet: status, addresses, DNS, MTU, autoconnect | Network → Ethernet |
 | | LTE: presence, registration, signal, APN, start on boot, LED, power, reset | Network → LTE (reset advanced) |
-| | ESPHome: switches, Bluetooth proxy, view and make a key, restart | Settings → ESPHome |
+| | ESPHome: switches, Bluetooth proxy, view, make or enter a key, restart | Settings → ESPHome |
 | | serial bridge | Settings → Serial bridge (advanced) |
 | | updates: channel, automatic updates, OS versions, install, restart | Updates (older versions advanced) |
 | | radios: type, version, mode or region, firmware list, flash, IEEE address | Radios (port and IEEE address advanced) |
 | Apps | store: search, sections, install, upgrade, check, upgrade all | Apps |
 | | an app: remove, start with the hub, watchdog, sidebar, links, start, stop, restart | the app's page |
-| | settings form with read-only fields locked, reset settings, changelog, logs | the app's page |
+| | settings form with read-only fields locked, reset app, changelog, logs | the app's page |
 | | Tailscale and OpenThread panels | the app's page |
 | | an app inside the hub: wait, status, logs, start | `/open/<app>` |
 | Tools | web terminal | Tools → Terminal (advanced) |
@@ -388,41 +633,22 @@ scripts on users' own machines cannot be searched
 
 Checked against `ui/src`, `api/openapi.yaml` and `crates/`.
 
-1. **No list of fitted add-on modules.** 1.x's dashboard lists 4G, Z-Wave,
-   PoE and UPS (`pages/Dashboard/SystemInfoCard.jsx`). In 2.0 a Z-Wave module
-   shows as a radio (Radios and Home's radios card), a 4G module as the LTE
-   page, and a UPS board is marked by the user in development builds only. A
-   **PoE module is shown
-   nowhere**: the daemon detects it and the API reports `features.poe`, but
-   the UI does not read it.
-2. **No "Z-Wave module installed" on Z-Wave JS UI's page** (1.x:
+1. **No "Z-Wave module installed" on Z-Wave JS UI's page** (1.x:
    `pages/Packages/AppDetail.jsx`).
-3. **Embedded apps do not follow the hub's theme.** 1.x posts
-   `smhub:setLocalStorage` to the Zigbee2MQTT and Z-Wave JS UI frames so they
-   switch between light and dark with the hub (`pages/AppFrame.jsx`); 2.0
-   sends nothing to an app's frame.
-4. **Fewer Wi-Fi details.** 1.x shows the channel, the signal in dBm, the
+2. **Fewer Wi-Fi details.** 1.x shows the channel, the signal in dBm, the
    maximum bit rate and the BSSID column of a scan (`pages/Settings/Wifi.jsx`).
    2.0 shows signal bars and the band; the API has no fields for the rest.
-5. **The ESPHome key cannot be typed or pasted.** 2.0 makes a random key;
-   1.x also takes one typed in, for example to match an existing Home
-   Assistant entry (`components/Settings/EncryptionKeyInput.jsx`). The API
-   accepts any valid key.
-6. **The ESPHome page's log link is not filtered** to the second core's lines
+3. **The ESPHome page's log link is not filtered** to the second core's lines
    (advanced level). The link passes `filter=smhub-rtos`, but the Logs page
    reads only `name`.
-7. **No list of which apps' data a backup will hold before it is made**
+4. **No list of which apps' data a backup will hold before it is made**
    (1.x: `pages/Settings/Backups.jsx`). 2.0 lists the apps only for a backup
    file that is chosen for restore.
-8. **The factory backup's file name and apps are not shown**
+5. **The factory backup's file name and apps are not shown**
    (1.x: `components/FactoryBackupModal.jsx`). The API's `FactoryBackup` has
    the date and size only.
-9. **An installed community app is not marked.** 1.x tags it and shows its
-   disclaimer on the app's page (`pages/Packages/AppCard.jsx`,
-   `AppDetail.jsx`). In 2.0 the notice is on the store's Community tab only,
-   and an installed app's section shows at the advanced level only.
-10. **Files: no selecting several at once** for delete, download or move
-    (advanced level; 1.x: `pages/FileManager.jsx`).
+6. **Files: no selecting several at once** for delete, download or move
+   (advanced level; 1.x: `pages/FileManager.jsx`).
 
 ## Known issues
 
@@ -501,10 +727,14 @@ channel, and what the tests above leave out:
   of a build without the Peripherals section and the Regional settings page.
 - **Other store apps:** Node-RED, Z-Wave JS UI's full cycle, OpenThread and
   PicoClaw are not run through `clickthrough.mjs`'s every-app step.
+- **Install as an app on a phone:** the manifest and icons are served and
+  Chrome on a computer installs the UI; Android and iPhone, over the hub's
+  plain `http://` address, are not tried.
 - **Radio 3 (Z-Wave):** no firmware is offered for it.
-- **The serial bridge's file format (D58) on a hub:** checked with ser2net
-  4.3.11 (Debian 12, which refuses 1.x's file as the hub does) and 4.6.4
-  (Alpine): one port, three ports and kept entries all open their ports.
+- **The serial bridge's file format (D58) with kept entries on a hub:** two
+  ports open on the hub; three ports and a hand-edited file's kept entries
+  are checked with ser2net 4.3.11 (Debian 12, which refuses 1.x's file as the
+  hub does) and 4.6.4 (Alpine) only.
 - **Night mode and quiet hours by the hub's local time:** checked with smhubd
   in a container at `TZ=IST-5:30`, not on a hub.
 - **The UPS board's I2C bus after a restart** with the overlay applied: the

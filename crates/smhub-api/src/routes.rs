@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -42,7 +42,24 @@ pub async fn setup_done(State(hub): State<AppState>) -> ApiResult<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn reboot(State(hub): State<AppState>) -> ApiResult<StatusCode> {
+#[derive(Deserialize)]
+pub struct PowerQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+/// Refuses a restart or power-off while an operation that it would leave unfinished runs,
+/// unless the request says `force`. The hub's own button does not ask.
+fn power_allowed(hub: &AppState, q: &PowerQuery) -> ApiResult<()> {
+    match hub.power_blocker() {
+        Some(kind) if !q.force => Err(Error::Busy(format!("{kind} is still running and would be left unfinished")).into()),
+        _ => Ok(()),
+    }
+}
+
+pub async fn reboot(State(hub): State<AppState>, Query(q): Query<PowerQuery>) -> ApiResult<StatusCode> {
+    power_allowed(&hub, &q)?;
+    crate::boots::planned(&hub).await;
     crate::hw::event(&hub, "power");
     let sys = hub.sys.clone();
     tokio::spawn(async move {
@@ -54,7 +71,9 @@ pub async fn reboot(State(hub): State<AppState>) -> ApiResult<StatusCode> {
     Ok(StatusCode::ACCEPTED)
 }
 
-pub async fn shutdown(State(hub): State<AppState>) -> ApiResult<StatusCode> {
+pub async fn shutdown(State(hub): State<AppState>, Query(q): Query<PowerQuery>) -> ApiResult<StatusCode> {
+    power_allowed(&hub, &q)?;
+    crate::boots::planned(&hub).await;
     crate::hw::event(&hub, "power");
     let sys = hub.sys.clone();
     tokio::spawn(async move {
@@ -68,6 +87,30 @@ pub async fn shutdown(State(hub): State<AppState>) -> ApiResult<StatusCode> {
 
 pub async fn metrics(State(hub): State<AppState>) -> Json<Value> {
     Json(serde_json::to_value(hub.sys.metrics()).unwrap_or(Value::Null))
+}
+
+/// The "Live details" setting in the daemon's own file: "on"; off when absent.
+const LIVE_DETAILS: &str = "live_details";
+
+/// At start: whether the metrics also read the traffic and the programs.
+pub async fn load_live_details(hub: &AppState) -> smhub_model::Result<()> {
+    let on = hub.store.run(|db| Ok(db.meta(LIVE_DETAILS)?.as_deref() == Some("on"))).await?;
+    hub.sys.set_live_details(on);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsPatch {
+    live_details: bool,
+}
+
+pub async fn metrics_patch(State(hub): State<AppState>, Json(b): Json<MetricsPatch>) -> ApiResult<Json<Value>> {
+    let on = b.live_details;
+    hub.store.run(move |db| db.set_meta(LIVE_DETAILS, if on { "on" } else { "off" })).await?;
+    hub.sys.set_live_details(on);
+    hub.publish_later(&["metrics"]);
+    Ok(metrics(State(hub)).await)
 }
 
 pub async fn services(State(hub): State<AppState>) -> ApiResult<Json<Value>> {
@@ -135,10 +178,17 @@ fn run_opkg(hub: &AppState, kind: &'static str, target: Option<String>, args: Ve
             _ => "installing",
         }));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let expected = match kind {
+            "app_install" | "app_upgrade" => apps::offered(&h2, target.as_deref()),
+            "apps_upgrade" => apps::offered(&h2, None),
+            _ => Vec::new(),
+        };
         let mut r = h2.sys.opkg(&refs, Duration::from_secs(1800)).await;
         if let Err(e) = &r {
             let tail = h2.sys.opkg_log_tail(4);
             r = Err(Error::internal(format!("{}\n{tail}", e.message())));
+        } else {
+            r = apps::check_changed(&h2.sys.installed_packages(), &expected);
         }
         apps::after_change(&h2, target.as_deref()).await;
         op.finish(&r);
@@ -314,13 +364,60 @@ pub async fn wifi(State(hub): State<AppState>) -> ApiResult<Json<Value>> {
 }
 
 #[derive(Deserialize)]
-pub struct Enabled {
-    enabled: bool,
+pub struct WifiPatch {
+    enabled: Option<bool>,
+    hotspot: Option<HotspotPatch>,
 }
 
-pub async fn wifi_patch(State(hub): State<AppState>, Json(b): Json<Enabled>) -> ApiResult<Json<Value>> {
-    hub.sys.set_wifi_radio(b.enabled).await?;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+#[derive(Deserialize)]
+pub struct HotspotPatch {
+    enabled: Option<bool>,
+    ssid: Option<String>,
+    password: Option<String>,
+}
+
+/// The Wi-Fi radio and the hotspot (D61). The whole change is checked first: the hotspot's name
+/// and password, whether this hub can run one, and whether switching it on would end the Wi-Fi
+/// connection this request came through.
+pub async fn wifi_patch(State(hub): State<AppState>, headers: HeaderMap, Json(b): Json<WifiPatch>) -> ApiResult<Json<Value>> {
+    use smhub_sys::network::{self, HOTSPOT_NAME, WIFI_IF};
+    if let Some(h) = &b.hotspot {
+        if let Some(s) = &h.ssid {
+            network::check_hotspot_ssid(s)?;
+        }
+        if let Some(p) = &h.password {
+            network::check_hotspot_password(p)?;
+        }
+        let makes = h.enabled == Some(true) || h.ssid.is_some() || h.password.is_some();
+        if makes && !resources::features(&hub).await["hotspot"].as_bool().unwrap_or(false) {
+            return Err(Error::NotSupported("this hub's Wi-Fi cannot run a hotspot".into()).into());
+        }
+        if h.enabled == Some(true) {
+            let ifaces = hub.sys.interfaces().await;
+            let client = ifaces.iter().any(|i| i.name == WIFI_IF && i.connection.as_deref() != Some(HOTSPOT_NAME));
+            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+            if client && network::arrives_over(WIFI_IF, header("host"), header("x-real-ip"), &ifaces) {
+                return Err(Error::Specific {
+                    code: "hotspot_over_wifi",
+                    field: None,
+                    message: "this request came over the hub's Wi-Fi connection, which the hotspot would end".into(),
+                }
+                .into());
+            }
+        }
+    }
+    if let Some(on) = b.enabled {
+        hub.sys.set_wifi_radio(on).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    if let Some(h) = b.hotspot {
+        let change = network::HotspotChange { enabled: h.enabled, ssid: h.ssid, password: h.password };
+        if let Err(e) = hub.sys.set_hotspot(&change).await {
+            // a failed start has changed the Wi-Fi too: pages see how it is now
+            hub.publish_later(&["network", "wifi"]);
+            return Err(e.into());
+        }
+    }
     hub.publish_later(&["network", "wifi"]);
     Ok(Json(resources::wifi(&hub).await?))
 }
@@ -566,29 +663,55 @@ pub async fn radio_flash(State(hub): State<AppState>, Path(index): Path<u8>, Jso
     }
     let list = hub.sys.radio_firmware(&slot, mode).await?;
     let fw = list.into_iter().find(|f| f.version == b.version).ok_or_else(|| Error::invalid("version", "this firmware version is not offered"))?;
+    // what the radio runs now, as the last flash through the hub (or 1.x) saved it
+    let page = hub.store.run(|db| db.page_settings("radios")).await?;
+    let before = resources::saved_mode(&page, index);
     let op = hub.start_op("radio_flash", Some(index.to_string()))?;
     let h2 = Arc::clone(&hub);
     let ieee = b.ieee.filter(|i| !i.is_empty());
     tokio::spawn(async move {
         let file = h2.sys.firmware_cache(index);
         op.progress(Some(0.0), Some("downloading"));
-        let mut r = h2.sys.radio_download(&fw, &file).await;
+        let mut r = tokio::select! {
+            r = h2.sys.radio_download(&fw, &file) => r,
+            () = h2.stop_signal() => Err(Error::Unavailable("the hub's service is stopping; the flash was stopped".into())),
+        };
+        let mut left_stopped = false;
         if r.is_ok() {
             let holder = h2.sys.service_holding(&slot.port);
             if let Some(svc) = &holder {
+                // read at the next start if the daemon stops before starting it again
+                if let Err(e) = h2.sys.radio_service_stopped(index, svc) {
+                    tracing::warn!("radio {index}: cannot note that {svc} is stopped: {e}");
+                }
                 op.progress(None, Some("stopping"));
                 let _ = h2.sys.service_action(svc, "stop").await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             op.progress(Some(0.0), Some("preparing"));
+            // the helper has ended when this returns, also on a time limit or at shutdown
             r = h2
                 .sys
-                .radio_flash(&slot, &file, ieee.as_deref(), |p, s| op.progress(p, s.as_deref()))
+                .radio_flash(&slot, &file, ieee.as_deref(), |p, s| op.progress(p, s.as_deref()), h2.stop_signal())
                 .await;
             if let Some(svc) = &holder {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                op.progress(None, Some("starting"));
-                let _ = h2.sys.service_action(svc, "start").await;
+                if !RadioMode::holder_starts_again(before, mode, r.is_ok()) {
+                    // the app cannot use the radio with this firmware: it stays stopped, also at
+                    // the next start; its autostart setting is not changed
+                    let kind = mode.server_mode();
+                    tracing::info!("radio {index}: now runs {kind} firmware; {svc} stays stopped");
+                    h2.sys.radio_service_settled(index);
+                    left_stopped = true;
+                } else if h2.stopping_now() {
+                    tracing::warn!("radio {index}: the daemon is stopping; {svc} starts again at its next start");
+                } else {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    op.progress(None, Some("starting"));
+                    if let Err(e) = h2.sys.service_action(svc, "start").await {
+                        tracing::warn!("radio {index}: starting {svc} again: {e}");
+                    }
+                    h2.sys.radio_service_settled(index);
+                }
             }
             if r.is_ok() {
                 let i = index - 1;
@@ -603,6 +726,10 @@ pub async fn radio_flash(State(hub): State<AppState>, Path(index): Path<u8>, Jso
             }
         }
         let _ = std::fs::remove_file(&file);
+        if left_stopped {
+            // the result: the app that used the radio was left stopped, as it cannot use it now
+            op.progress(None, Some("left_stopped"));
+        }
         op.finish(&r);
         h2.publish_later(&["radios", "services", "apps"]);
     });
@@ -684,11 +811,12 @@ pub async fn os_install(State(hub): State<AppState>, Json(b): Json<Version>) -> 
     let h2 = Arc::clone(&hub);
     tokio::spawn(async move {
         op.progress(Some(0.0), Some("preparing"));
-        let r = h2.sys.rauc_install(&rel.bundle_url, |p, s| op.progress(Some(f64::from(p)), Some(rauc_step(&s)))).await;
+        let r = h2.sys.rauc_install(&rel.bundle_url, &rel.version, |p, s| op.progress(Some(f64::from(p)), Some(rauc_step(&s)))).await;
         if r.is_ok() {
             op.reboot_needed();
         }
         op.finish(&r);
+        h2.publish_later(&["updates"]);
     });
     Ok(op_response(op_id_snapshot(&hub, "os_update")))
 }
@@ -812,14 +940,10 @@ pub async fn mqtt_patch(State(hub): State<AppState>, Json(b): Json<MqttBody>) ->
             m.bridge.clean_session = v;
         }
     }
-    let page = hub.sys.set_mqtt(&m)?;
-    hub.store.run(move |db| db.save_page_settings("mqtt", "Mosquitto MQTT Broker", &page)).await?;
-    if hub.sys.service_exists("mosquitto") {
-        if let Err(e) = hub.sys.service_action("mosquitto", "restart").await {
-            tracing::warn!("mosquitto restart: {e}");
-        }
-    }
+    let saved = hub.sys.set_mqtt(&m).await;
     hub.publish_later(&["services"]);
+    let page = saved?;
+    hub.store.run(move |db| db.save_page_settings("mqtt", "Mosquitto MQTT Broker", &page)).await?;
     Ok(Json(mqtt_json(&hub).await))
 }
 
@@ -887,25 +1011,34 @@ pub async fn ssh(State(hub): State<AppState>) -> Json<Value> {
     Json(ssh_json(&hub).await)
 }
 
+/// Root login as the API takes it: one of the three states, or a boolean (on / off) as 2.0.4
+/// took it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum RootLoginBody {
+    State(smhub_sys::ssh::RootLogin),
+    Switch(bool),
+}
+
 #[derive(Deserialize)]
 pub struct SshBody {
     password_auth: Option<bool>,
-    root_login: Option<bool>,
+    root_login: Option<RootLoginBody>,
     pubkey_auth: Option<bool>,
 }
 
 pub async fn ssh_patch(State(hub): State<AppState>, Json(b): Json<SshBody>) -> ApiResult<Json<Value>> {
-    let current = hub.sys.ssh_access();
-    let pw = b.password_auth.unwrap_or(current.password_auth);
-    let pk = b.pubkey_auth.unwrap_or(current.pubkey_auth);
-    if !pw && !pk {
-        return Err(Error::invalid("password_auth", "keep at least one way to sign in over SSH").into());
-    }
-    if !pw && hub.sys.ssh_keys().is_empty() {
-        return Err(Error::invalid("password_auth", "add a public key before switching password sign-in off").into());
-    }
-    if hub.sys.set_ssh_access(b.password_auth, b.root_login, b.pubkey_auth)? && hub.sys.service_exists("sshd") {
-        hub.sys.service_action("sshd", "restart").await?;
+    use smhub_sys::ssh::RootLogin;
+    let root = b.root_login.map(|r| match r {
+        RootLoginBody::State(s) => s,
+        RootLoginBody::Switch(true) => RootLogin::On,
+        RootLoginBody::Switch(false) => RootLogin::Off,
+    });
+    {
+        let _one = hub.ssh.lock().await;
+        let current = hub.sys.ssh_access();
+        smhub_sys::ssh::check_ssh_change(&current, b.password_auth, root, b.pubkey_auth, hub.sys.ssh_usable_keys())?;
+        hub.sys.set_ssh_access(b.password_auth, root, b.pubkey_auth).await?;
     }
     Ok(Json(ssh_json(&hub).await))
 }
@@ -916,12 +1049,19 @@ pub struct KeyBody {
 }
 
 pub async fn ssh_key_add(State(hub): State<AppState>, Json(b): Json<KeyBody>) -> ApiResult<Json<Value>> {
-    hub.sys.ssh_add_key(&b.key)?;
+    {
+        let _one = hub.ssh.lock().await;
+        hub.sys.ssh_add_key(&b.key)?;
+    }
     Ok(Json(ssh_json(&hub).await))
 }
 
 pub async fn ssh_key_delete(State(hub): State<AppState>, Query(q): Params) -> ApiResult<Json<Value>> {
-    hub.sys.ssh_delete_key(&param(&q, "fingerprint")?)?;
+    let fingerprint = param(&q, "fingerprint")?;
+    {
+        let _one = hub.ssh.lock().await;
+        hub.sys.ssh_delete_key(&fingerprint)?;
+    }
     Ok(Json(ssh_json(&hub).await))
 }
 
@@ -1124,14 +1264,22 @@ pub async fn esphome_sync(hub: &AppState) {
     }
 }
 
+/// The extra folders saved in the backup settings, as 1.x and 2.x store them.
+fn extra_dirs_of(page: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    page.get("extra_dirs")
+        .map(|s| serde_json::from_str::<Vec<String>>(s).unwrap_or_else(|_| s.split([',', ' ']).filter(|x| !x.is_empty()).map(str::to_owned).collect()))
+        .unwrap_or_default()
+}
+
+/// The extra folders saved in this hub's backup settings (a restore may write into them, D60).
+pub async fn saved_extra_dirs(hub: &AppState) -> smhub_model::Result<Vec<String>> {
+    let page = hub.store.run(|db| db.page_settings("backups")).await?;
+    Ok(extra_dirs_of(&page))
+}
+
 pub async fn backup_settings(State(hub): State<AppState>) -> ApiResult<Json<Value>> {
     let page = hub.store.run(|db| db.page_settings("backups")).await?;
-    let extra: Vec<String> = page
-        .get("extra_dirs")
-        .map(|s| {
-            serde_json::from_str::<Vec<String>>(s).unwrap_or_else(|_| s.split([',', ' ']).filter(|x| !x.is_empty()).map(str::to_owned).collect())
-        })
-        .unwrap_or_default();
+    let extra = extra_dirs_of(&page);
     Ok(Json(json!({ "include_home": page.get("include_home").is_some_and(|v| parse_bool(v)), "extra_dirs": extra })))
 }
 

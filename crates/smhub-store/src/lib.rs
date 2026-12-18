@@ -25,7 +25,7 @@ pub use apps::{AppRow, AppUpdate, ConfigSettingRow, ConfigSourceRow};
 pub use pages::{bool_str, parse_bool};
 pub use users::SYSTEM_USER;
 pub use legacy::{ALEMBIC_HEAD, Upgrade};
-pub use own::{IrCodeRow, SessionRow, TokenRow};
+pub use own::{BOOTS_KEPT, BootRow, IrCodeRow, SessionRow, TokenRow};
 pub use users::{UserRow, UserSettingsRow};
 
 /// Jobs waiting for the store thread.

@@ -104,6 +104,32 @@ pub fn new_esphome_key() -> Result<String> {
     Ok(STANDARD.encode(bytes))
 }
 
+/// Letters and digits that cannot be mistaken for one another when read off a screen and typed
+/// on a phone: lower case only, without `0 o 1 l i`.
+const WIFI_ALPHABET: &[u8; 31] = b"23456789abcdefghjkmnpqrstuvwxyz";
+
+/// A new Wi-Fi password for the hub's hotspot: 12 random characters of [`WIFI_ALPHABET`] in
+/// three groups of four, e.g. `k7mq-3xtd-p9wa` (about 59 bits).
+pub fn new_wifi_password() -> Result<String> {
+    // 248 = 8 × 31: bytes at or above it are dropped, so every character is equally likely
+    let mut out = String::with_capacity(14);
+    let mut n = 0;
+    while n < 12 {
+        let bytes: [u8; 32] = random_bytes()?;
+        for b in bytes.into_iter().filter(|b| *b < 248) {
+            if n == 12 {
+                break;
+            }
+            if n > 0 && n % 4 == 0 {
+                out.push('-');
+            }
+            out.push(char::from(WIFI_ALPHABET[usize::from(b % 31)]));
+            n += 1;
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +165,18 @@ mod tests {
         let e = mosquitto_entry("bob", "secret")?;
         assert!(e.starts_with("bob:$7$1000$"));
         assert!(mosquitto_entry("a:b", "x").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn wifi_passwords() -> Result<()> {
+        let a = new_wifi_password()?;
+        assert_eq!(a.len(), 14);
+        let groups: Vec<&str> = a.split('-').collect();
+        assert_eq!(groups.len(), 3);
+        assert!(groups.iter().all(|g| g.len() == 4 && g.bytes().all(|c| WIFI_ALPHABET.contains(&c))));
+        assert!(!a.contains(['0', 'o', '1', 'l', 'i']));
+        assert_ne!(a, new_wifi_password()?);
         Ok(())
     }
 }

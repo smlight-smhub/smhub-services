@@ -1,19 +1,21 @@
 // The dashboard's cards. Each names the live resources it shows; values
 // change as the hub pushes them.
+import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { Link } from 'wouter-preact';
 import type { LucideIcon } from 'lucide-preact';
-import { Cable, ExternalLink, Globe, Network as NetworkIcon, Play, Send, Smartphone, Square, Usb, Wifi } from 'lucide-preact';
+import { ArrowDown, ArrowUp, Cable, Cog, ExternalLink, Globe, Network as NetworkIcon, Play, Send, Smartphone, Square, Usb, Wifi } from 'lucide-preact';
 import { sendCode } from '../../state/hardware';
 import { Button } from '../../kit/Button';
-import type { Interface } from '../../api/types';
+import type { Interface, Metrics } from '../../api/types';
 import { t } from '../../text/i18n';
-import { bytes, duration, mbps, num, percent } from '../../text/format';
+import { bytes, duration, mbps, num, percent, rate } from '../../text/format';
 import { advanced } from '../../state/prefs';
 import { appCommand, appWebUrl } from '../../state/apps';
-import { cpuHistory, memoryHistory } from '../../state/metrics';
+import { cpuHistory, memoryHistory, trafficHistory } from '../../state/metrics';
 import { useLive } from '../../state/store';
 import { features, system, uptimeAt, useNow } from '../../state/system';
+import { modulesFact } from './modules';
 import { IconButton, LinkButton, Transition, transitionOf } from '../../kit/Button';
 import { AppIcon, appTitle } from '../../kit/Bits';
 import { EmptyState, Meter, Skeleton } from '../../kit/Feedback';
@@ -44,6 +46,7 @@ export function PerformanceCard() {
         <Sparkline values={memoryHistory.value} tone={2} />
         <p class={s.metricNote}>{t('dash.usedOf', { used: bytes(m.memory.used), total: bytes(m.memory.total) })}</p>
       </div>
+      <ByApp m={m} />
       {advanced.value && (
         <Facts
           items={[
@@ -52,6 +55,112 @@ export function PerformanceCard() {
           ]}
         />
       )}
+    </div>
+  );
+}
+
+type Program = NonNullable<Metrics['programs']>[number];
+
+/** Apps shown at the simple level before "and N more". */
+const BY_APP_SIMPLE = 5;
+
+/** One line of "By app": who, a bar of its share of all memory, memory and CPU. */
+function ProgramRow({ icon, name, memory, cpu, total }: { icon: ComponentChildren; name: string; memory: number; cpu: number | null; total: number }) {
+  const share = total ? (memory / total) * 100 : 0;
+  return (
+    <div class={s.prog}>
+      {icon}
+      <span class={s.progMain}>
+        <span class={s.progHead}>
+          <span class={s.progName}>{name}</span>
+          <span class={s.progValues}>
+            <Tween value={memory} format={(v) => bytes(v)} />
+            {' · '}
+            {cpu === null ? <span class="num">–</span> : <Tween value={cpu} format={(v) => percent(v, 1)} />}
+          </span>
+        </span>
+        <span class={s.progBar} aria-hidden="true">
+          <span class={s.progFill} style={{ inlineSize: `${Math.max(1, Math.min(100, share))}%` }} />
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/** Sums of memory and CPU; CPU is unknown only when every part's is. */
+function sum(list: Program[]): { memory: number; cpu: number | null } {
+  let memory = 0;
+  let cpu: number | null = null;
+  for (const p of list) {
+    memory += p.memory;
+    if (p.cpu_percent !== null) cpu = (cpu ?? 0) + p.cpu_percent;
+  }
+  return { memory, cpu };
+}
+
+/** Memory and CPU by app under the memory sparkline: installed apps, SMHUB's own software, the rest as "Linux system". */
+function ByApp({ m }: { m: Metrics }) {
+  const apps = useLive('apps');
+  const programs = m.programs ?? [];
+  if (!apps || !programs.length) return null;
+  const byService = new Map(programs.map((p) => [p.service, p]));
+  const used = new Set<string>(['smhub-services']);
+  const rows = apps.apps
+    .filter((a) => a.installed && !a.system && a.service && byService.has(a.service))
+    .map((a) => ({ app: a, program: byService.get(a.service!)! }))
+    .filter((r) => {
+      if (used.has(r.program.service)) return false;
+      used.add(r.program.service);
+      return true;
+    })
+    .sort((x, y) => y.program.memory - x.program.memory);
+  const shown = advanced.value ? rows : rows.slice(0, BY_APP_SIMPLE);
+  const own = byService.get('smhub-services');
+  const ownApp = apps.apps.find((a) => a.name === 'smhub-services');
+  const others = programs.filter((p) => !used.has(p.service));
+  const rest = sum(others);
+  const total = m.memory.total;
+  const systemIcon = (
+    <span class={s.progIcon} aria-hidden="true">
+      <Cog size={16} />
+    </span>
+  );
+  const systemRow = <ProgramRow icon={systemIcon} name={t('dash.bySystem')} memory={rest.memory} cpu={rest.cpu} total={total} />;
+  return (
+    <div class={s.byApp}>
+      <h3 class={s.metricLabel}>{t('dash.byApp')}</h3>
+      <ul class={s.progs}>
+        {shown.map(({ app, program }) => (
+          <li key={app.name}>
+            <ProgramRow icon={<AppIcon name={app.name} src={app.icon} size={24} />} name={appTitle(app.name)} memory={program.memory} cpu={program.cpu_percent} total={total} />
+          </li>
+        ))}
+        {rows.length > shown.length && <li class={s.metricNote}>{t('dash.byAppMore', { count: rows.length - shown.length })}</li>}
+        {own && (
+          <li>
+            <ProgramRow icon={<AppIcon name="SMHUB" src={ownApp?.icon} size={24} />} name={t('dash.bySmhub')} memory={own.memory} cpu={own.cpu_percent} total={total} />
+          </li>
+        )}
+        {others.length > 0 && (
+          <li>
+            {advanced.value ? (
+              <details class={s.progDetails}>
+                <summary>{systemRow}</summary>
+                <ul class={s.progs}>
+                  {others.map((p) => (
+                    <li key={p.service}>
+                      <ProgramRow icon={<span class={s.progIcon} aria-hidden="true" />} name={p.service} memory={p.memory} cpu={p.cpu_percent} total={total} />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : (
+              systemRow
+            )}
+          </li>
+        )}
+      </ul>
+      {advanced.value && <p class={s.metricNote}>{t('dash.byAppNote')}</p>}
     </div>
   );
 }
@@ -120,6 +229,7 @@ const KIND_ICON: Record<Interface['kind'], LucideIcon> = { ethernet: Cable, wifi
 
 export function NetworkCard() {
   const n = useLive('network');
+  const m = useLive('metrics');
   if (!n) return <Skeleton lines={3} />;
   const up = n.interfaces.filter((i) => i.state === 'connected' && (advanced.value || i.kind !== 'other'));
   return (
@@ -144,6 +254,7 @@ export function NetworkCard() {
                 <div class={s.ifaceText}>
                   <span class={s.ifaceName}>{i.connection ?? t(`net.kind.${i.kind}`)}</span>
                   <span class="mono muted">{i.addresses[0]?.split('/')[0] ?? '–'}</span>
+                  <IfaceTraffic traffic={m?.traffic?.find((x) => x.name === i.name)} />
                 </div>
                 {i.speed_mbps ? <span class="muted num">{mbps(i.speed_mbps)}</span> : null}
               </li>
@@ -154,6 +265,31 @@ export function NetworkCard() {
         <p class="muted">{t('net.noneConnected')}</p>
       )}
     </div>
+  );
+}
+
+/** Current rates of one interface and a sparkline of its download rate; nothing before the first rate. */
+function IfaceTraffic({ traffic: x }: { traffic: Metrics['traffic'][number] | undefined }) {
+  if (!x || (x.rx_rate === null && x.tx_rate === null)) return null;
+  const rx = trafficHistory.value[x.name]?.rx ?? [];
+  return (
+    <>
+      <span class={`${s.ifaceRates} muted`}>
+        <span class={s.ifaceRate}>
+          <ArrowDown size={14} aria-hidden="true" />
+          <span class="visually-hidden">{t('net.received')}</span>
+          <span class="num">{rate(x.rx_rate)}</span>
+        </span>
+        <span class={s.ifaceRate}>
+          <ArrowUp size={14} aria-hidden="true" />
+          <span class="visually-hidden">{t('net.sent')}</span>
+          <span class="num">{rate(x.tx_rate)}</span>
+        </span>
+      </span>
+      <div class={s.ifaceSpark}>
+        <Sparkline values={rx} max={Math.max(1, ...rx)} />
+      </div>
+    </>
   );
 }
 
@@ -257,6 +393,7 @@ export function SystemCard() {
   const now = useNow('minute');
   if (!sys) return <Skeleton lines={4} />;
   const up = uptimeAt(now);
+  const boot = sys.boot;
   return (
     <Facts
       items={[
@@ -265,8 +402,18 @@ export function SystemCard() {
         [t('sys.os'), <span class="num">{sys.os_version}</span>],
         [t('sys.core'), advanced.value && <span class="num">{sys.core_version}</span>],
         [t('sys.uptime'), up !== undefined ? duration(up, 'long') : null],
+        [
+          t('sys.restarts'),
+          advanced.value && boot && (
+            <span class="num">
+              {num(boot.restarts_30d)}
+              {boot.unexpected_30d > 0 && `, ${t('sys.unexpected', { count: boot.unexpected_30d })}`}
+            </span>
+          ),
+        ],
         [t('sys.timezone'), sys.timezone],
         [t('sys.hardware'), advanced.value && sys.hardware_revision],
+        modulesFact(sys.features),
       ]}
     />
   );

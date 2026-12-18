@@ -175,6 +175,7 @@ const steps = {
     await dlg.getByLabel('Network name').fill('smhub-test-does-not-exist');
     await dlg.getByLabel('Password').fill('not-a-real-password');
     const answer = page.waitForResponse((r) => r.url().endsWith('/api/v2/wifi/connect'), { timeout: 120000 });
+    answer.catch(() => {}); // if the click below fails, this must not end the whole run later
     await dlg.getByRole('button', { name: 'Connect', exact: true }).click();
     const res = await answer;
     await page.waitForTimeout(1000);
@@ -286,22 +287,26 @@ const steps = {
     await page.waitForTimeout(3000);
     g = await api.get('/settings/general');
     check('general: hub name put back', g.hostname === old, g.hostname);
-    // time zone through the search select
+    // time zone through the search select: to another zone, then back to the hub's own
+    const tz0 = g.timezone;
+    const other = /Kyiv|Kiev/.test(tz0) ? 'Zurich' : 'Kyiv';
     await page.getByRole('button', { name: /^Time zone/ }).click();
-    await page.keyboard.type('Kyiv');
+    await page.keyboard.type(other);
     await page.waitForTimeout(800);
     await shot('general-tz-search');
-    await page.getByRole('dialog').getByRole('button', { name: /Kyiv/ }).first().click();
+    await page.getByRole('dialog').getByRole('button', { name: new RegExp(other) }).first().click();
     await page.waitForTimeout(3000);
     g = await api.get('/settings/general');
-    check('general: time zone chosen', /Kyiv|Kiev/.test(g.timezone), g.timezone);
+    check('general: time zone chosen', g.timezone.includes(other), g.timezone);
+    // the list has each zone once, under its current name: a factory hub's Etc/UTC is there as UTC
+    const back = tz0 === 'Etc/UTC' ? 'UTC' : tz0;
     await page.getByRole('button', { name: /^Time zone/ }).click();
-    await page.keyboard.type('Etc/UTC');
+    await page.keyboard.type(back);
     await page.waitForTimeout(800);
-    await page.getByRole('dialog').getByRole('button', { name: 'Etc/UTC', exact: true }).first().click();
+    await page.getByRole('dialog').getByRole('button', { name: back, exact: true }).first().click();
     await page.waitForTimeout(3000);
     g = await api.get('/settings/general');
-    check('general: time zone put back', g.timezone === 'Etc/UTC', g.timezone);
+    check('general: time zone put back', g.timezone === back, g.timezone);
   },
 
   async appearance() {
@@ -322,7 +327,8 @@ const steps = {
     check('appearance: back to English', (await page.locator('h1').first().innerText()) === 'Regional settings');
     await page.locator('label').filter({ hasText: /^Imperial$/ }).click();
     await page.waitForTimeout(1000);
-    check('appearance: imperial units', (await page.locator('main').innerText()).includes('mi'));
+    // the preview's length: 1.5 km is shown in feet
+    check('appearance: imperial units', /\d\sft\b/.test(await page.locator('main').innerText()));
     await page.locator('label').filter({ hasText: /^Metric$/ }).click();
     await page.waitForTimeout(1000);
     // color tone, text size and spacing change the page at once and are saved
@@ -437,17 +443,16 @@ const steps = {
 
   async ssh() {
     await open('/settings/ssh');
-    const root = page.getByRole('switch', { name: /^Allow root/ });
-    await root.click();
-    if (await page.getByRole('dialog').isVisible().catch(() => false)) await page.getByRole('dialog').getByRole('button').last().click();
-    await page.waitForTimeout(4000);
+    const rootGroup = page.getByRole('group', { name: /^Root sign-in/ });
+    const label = { on: 'On', key_only: 'Key only', off: 'Off' };
     let s = await api.get('/settings/ssh');
-    check('ssh: root sign-in off', s.root_login === false);
-    await root.click();
-    if (await page.getByRole('dialog').isVisible().catch(() => false)) await page.getByRole('dialog').getByRole('button').last().click();
-    await page.waitForTimeout(4000);
-    s = await api.get('/settings/ssh');
-    check('ssh: root sign-in back on', s.root_login === true);
+    const before = s.root_login;
+    for (const state of ['off', 'key_only', before]) {
+      await rootGroup.getByLabel(label[state], { exact: true }).check();
+      await page.waitForTimeout(4000);
+      s = await api.get('/settings/ssh');
+      check(`ssh: root sign-in ${state}`, s.root_login === state, String(s.root_login));
+    }
     // a key whose fingerprint has "/" in it (base64; about every other key): its removal must
     // still reach the hub, which a fingerprint in the address path would not (nginx decodes %2F)
     let blob, fp;
@@ -470,6 +475,10 @@ const steps = {
   },
 
   async serialBridge() {
+    // a TCP port the hub does not share yet: the page refuses a port used twice
+    const before = await api.get('/settings/serial-bridge');
+    let tcp = 6638;
+    while (before.ports.some((p) => p.tcp_port === tcp)) tcp++;
     await open('/settings/serial-bridge');
     await page.getByRole('button', { name: 'Add a port' }).click();
     await page.waitForTimeout(800);
@@ -479,14 +488,15 @@ const steps = {
     const tag = await dev.evaluate((e) => e.tagName);
     if (tag === 'SELECT') await dev.selectOption('/dev/ttyS2');
     else await dev.fill('/dev/ttyS2');
-    await page.getByLabel('TCP port').last().fill('6638');
+    await page.getByLabel('TCP port').last().fill(String(tcp));
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.waitForTimeout(3000);
     let b = await api.get('/settings/serial-bridge');
-    check('serial: port shared', JSON.stringify(b.ports).includes('6638'), JSON.stringify(b.ports));
-    // a save restarts ser2net and answers once its ports are open: "started" alone does not
-    // show that ser2net took its file
-    check('serial: port accepts connections', b.ports.some((p) => p.tcp_port === 6638 && p.listening), JSON.stringify(b.ports));
+    check('serial: port shared', b.ports.some((p) => p.tcp_port === tcp), JSON.stringify(b.ports));
+    // a save restarts ser2net (so it also starts a bridge that was stopped) and answers once
+    // its ports are open: "started" alone does not show that ser2net took its file
+    const listens = (s) => s.ports.some((p) => p.tcp_port === tcp && p.listening);
+    if (b.state === 'started') check('serial: port accepts connections', listens(b), JSON.stringify(b.ports));
     check('serial: no warning', !(await page.getByText('nothing accepts connections').isVisible().catch(() => false)));
     // saving starts the bridge when it is set to run; then stop, start and stop it by hand
     if (await page.getByRole('button', { name: 'Stop', exact: true }).isVisible().catch(() => false)) {
@@ -497,6 +507,7 @@ const steps = {
     await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ timeout: 30000 });
     b = await api.get('/settings/serial-bridge');
     check('serial: bridge started', b.state === 'started', b.state);
+    check('serial: port accepts connections once started', listens(b), JSON.stringify(b.ports));
     await shot('serial-started');
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     await page.getByRole('button', { name: 'Start', exact: true }).waitFor({ timeout: 30000 });
@@ -506,7 +517,14 @@ const steps = {
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.waitForTimeout(3000);
     b = await api.get('/settings/serial-bridge');
-    check('serial: port removed', !JSON.stringify(b.ports).includes('6638'), JSON.stringify(b.ports));
+    check('serial: port removed', !b.ports.some((p) => p.tcp_port === tcp) && b.ports.length === before.ports.length, JSON.stringify(b.ports));
+    // the last save started the bridge again when the hub has ports of its own: leave it as it was
+    if (before.state !== 'started' && b.state === 'started') {
+      await page.getByRole('button', { name: 'Stop', exact: true }).click();
+      await page.getByRole('button', { name: 'Start', exact: true }).waitFor({ timeout: 30000 });
+      b = await api.get('/settings/serial-bridge');
+      check('serial: bridge left stopped, as found', b.state !== 'started', b.state);
+    }
   },
 
   async terminal() {
@@ -663,7 +681,7 @@ const steps = {
     check('accounts: wrong password refused', await ap.getByText('That user name or password is not right.').waitFor({ timeout: 10000 }).then(() => true, () => false));
     await ap.getByLabel(/^Password/).fill('Click-owner-1');
     await ap.getByRole('button', { name: 'Sign in' }).click();
-    check('accounts: sign in', await ap.locator('h1').filter({ hasText: /Everything|running|Home/ }).first().waitFor({ timeout: 15000 }).then(() => true, () => false));
+    check('accounts: sign in', await ap.locator('h1').filter({ hasText: /Everything|running|Home|attention/ }).first().waitFor({ timeout: 15000 }).then(() => true, () => false));
     await ap.getByRole('button', { name: 'Sign out' }).click();
     check('accounts: sign out', await ap.getByRole('button', { name: 'Sign in' }).waitFor({ timeout: 10000 }).then(() => true, () => false));
     await anon.close();
@@ -822,11 +840,11 @@ const steps = {
 
   async smallControls() {
     await open('/');
-    await page.getByRole('button', { name: 'Start Zigbee2mqtt' }).click();
-    await page.getByRole('button', { name: 'Stop Zigbee2mqtt' }).waitFor({ timeout: 60000 });
+    await page.getByRole('button', { name: 'Start Zigbee2MQTT' }).click();
+    await page.getByRole('button', { name: 'Stop Zigbee2MQTT' }).waitFor({ timeout: 60000 });
     check('dashboard: start an app from its card', true);
-    await page.getByRole('button', { name: 'Stop Zigbee2mqtt' }).click();
-    await page.getByRole('button', { name: 'Start Zigbee2mqtt' }).waitFor({ timeout: 60000 });
+    await page.getByRole('button', { name: 'Stop Zigbee2MQTT' }).click();
+    await page.getByRole('button', { name: 'Start Zigbee2MQTT' }).waitFor({ timeout: 60000 });
     check('dashboard: stop it again', true);
     await page.getByRole('button', { name: 'Dismiss' }).first().click();
     await page.waitForTimeout(500);
@@ -897,19 +915,38 @@ const steps = {
     check('esphome: factory key put back', e.encryption_key === 'VGVzdGluZ1RSTkdFbmNyeXB0aW9uS2V5MTIzNDU2Nzg=');
   },
 
+  /**
+   * "Reset app" erases an app's data, so only an app whose package asks for it has the control
+   * (Zigbee2MQTT and Node-RED). The step installs Node-RED to have one to reset; where Node-RED
+   * is installed already it holds somebody's flows and is left alone.
+   */
   async appReset() {
-    await open('/apps/matterbridge');
+    // an app whose package does not ask for a reset: no control, and the hub refuses the request
+    await open('/apps/tailscale');
+    check('app reset: not offered for an app that does not ask for it', (await page.getByRole('button', { name: 'Reset app' }).count()) === 0);
+    const refused = await page.request.post(`${hub}/api/v2/apps/tailscale/reset`, { headers: { Origin: hub } });
+    check('app reset: refused for an app that does not ask for it', [403, 404].includes(refused.status()), String(refused.status()));
+    const app = await api.get('/apps/nodered');
+    if (app.error || app.installed) {
+      check(`app reset: Node-RED ${app.error ? 'is in no feed' : 'is installed and holds data'}, nothing to reset`, !app.error);
+      return;
+    }
+    await open('/apps/nodered');
     const before = await now();
     await page.getByRole('button', { name: 'Install', exact: true }).click();
     if (await page.getByRole('dialog').isVisible().catch(() => false)) await confirmDialog('Install');
     const op = await waitOp('app_install', before, 900);
     check('app reset: test app installed', op?.state === 'succeeded');
-    await page.getByRole('button', { name: 'Reset settings' }).waitFor({ timeout: 60000 });
-    await page.getByRole('button', { name: 'Reset settings' }).click();
-    await confirmDialog('Reset settings');
-    const reset = await page.getByText(/reset|put back/i).first().waitFor({ timeout: 60000 }).then(() => true, () => false);
+    await page.getByRole('button', { name: 'Reset app' }).waitFor({ timeout: 60000 });
+    await page.getByRole('button', { name: 'Reset app' }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.waitFor({ timeout: 5000 });
+    check('app reset: the question names the folder it deletes', /\/opt\/nodered/.test(await dlg.innerText()));
+    await shot('app-reset-confirm');
+    await confirmDialog('Reset app');
+    const reset = await page.getByText(/was reset/i).first().waitFor({ timeout: 120000 }).then(() => true, () => false);
     await shot('app-reset');
-    check('app reset: settings reset', reset);
+    check('app reset: the app was reset', reset);
     const b2 = await now();
     await page.getByRole('button', { name: 'Remove', exact: true }).click();
     await confirmDialog('Remove');

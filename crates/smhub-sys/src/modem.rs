@@ -81,12 +81,17 @@ fn at_session(port: &str, commands: &[&str]) -> std::io::Result<Vec<String>> {
 impl Sys {
     /// Whether the 4G module is fitted (`4g_check` is active-low).
     pub async fn modem_fitted(&self) -> bool {
+        self.modem_fitted_read().await.unwrap_or(false)
+    }
+
+    /// The same; `None` when the line could not be read (another reader holds it, or no tool).
+    pub async fn modem_fitted_read(&self) -> Option<bool> {
         if !self.model().lte_slot {
-            return false;
+            return Some(false);
         }
         match self.exec("gpioget", &["--numeric", "--active-low", "4g_check"], Duration::from_secs(5)).await {
-            Ok(o) if o.ok() => o.stdout.trim() == "1",
-            _ => false,
+            Ok(o) if o.ok() => Some(o.stdout.trim() == "1"),
+            _ => None,
         }
     }
 

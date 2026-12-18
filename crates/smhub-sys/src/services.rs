@@ -120,30 +120,43 @@ enum Daemon {
 
 /// The command lines of all processes, read once per snapshot and only when a record has no
 /// pidfile. librc reads at most 4095 bytes of each.
-struct Procs {
+pub(crate) struct Procs {
     root: PathBuf,
-    lines: Option<Vec<Vec<u8>>>,
+    lines: Option<Vec<(u32, Vec<u8>)>>,
 }
 
 impl Procs {
-    fn any_starts_with(&mut self, argv: &[String]) -> bool {
+    /// Over the processes under `root` (`/` on a hub), read when first asked.
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self { root, lines: None }
+    }
+
+    fn lines(&mut self) -> &[(u32, Vec<u8>)] {
         let root = &self.root;
-        let lines = self.lines.get_or_insert_with(|| {
+        self.lines.get_or_insert_with(|| {
             let mut out = Vec::new();
             for e in std::fs::read_dir(root.join("proc")).into_iter().flatten().flatten() {
-                if !e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                let Some(pid) = e.file_name().to_str().filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse().ok()) else {
                     continue;
-                }
+                };
                 let mut buf = Vec::new();
                 if let Ok(f) = std::fs::File::open(e.path().join("cmdline")) {
                     if f.take(4095).read_to_end(&mut buf).is_ok() {
-                        out.push(buf);
+                        out.push((pid, buf));
                     }
                 }
             }
             out
-        });
-        lines.iter().any(|l| cmdline_starts_with(l, argv))
+        })
+    }
+
+    fn any_starts_with(&mut self, argv: &[String]) -> bool {
+        self.lines().iter().any(|(_, l)| cmdline_starts_with(l, argv))
+    }
+
+    /// Every process whose command line starts with `argv`.
+    pub(crate) fn pids_starting_with(&mut self, argv: &[String]) -> Vec<u32> {
+        self.lines().iter().filter(|(_, l)| cmdline_starts_with(l, argv)).map(|(pid, _)| *pid).collect()
     }
 }
 
@@ -204,7 +217,7 @@ impl Sys {
                 names.extend(set.iter().cloned());
             }
         }
-        let mut procs = Procs { root: self.p("/"), lines: None };
+        let mut procs = Procs::new(self.p("/"));
         names
             .into_iter()
             .map(|n| {
@@ -284,6 +297,38 @@ impl Sys {
         }
         let argv: Vec<String> = if r.argv.is_empty() { r.exec.iter().cloned().collect() } else { r.argv.clone() };
         if argv.is_empty() || procs.any_starts_with(&argv) { Daemon::Alive } else { Daemon::Dead }
+    }
+
+    /// The root processes of a service, as OpenRC recorded them under `/run/openrc`: per daemon
+    /// record the pid in its pidfile or, without one, every process whose command line starts
+    /// with the record's `argv` (or `exec`), as `daemons_crashed` reads them; and the supervised
+    /// child in `options/<name>/child_pid`. Pids 0 and 1 are never a service's (librc reads 0 as
+    /// "any process"). Whether each pid is still alive is left to the caller.
+    pub(crate) fn service_root_pids(&self, name: &str, procs: &mut Procs) -> Vec<u32> {
+        let mut out = Vec::new();
+        let pid_of = |text: &str| leading_int(text).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 1);
+        if let Ok(rd) = std::fs::read_dir(self.p(&format!("/run/openrc/daemons/{name}"))) {
+            let chroot = std::fs::read_to_string(self.p(&format!("/run/openrc/options/{name}/chroot"))).unwrap_or_default();
+            let chroot = chroot.trim_end_matches('\n');
+            for e in rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
+                let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+                let r = parse_daemon_record(&text);
+                if let Some(pidfile) = &r.pidfile {
+                    let text = std::fs::read_to_string(self.p(&format!("{chroot}{pidfile}"))).unwrap_or_default();
+                    out.extend(pid_of(&text));
+                    continue;
+                }
+                let argv: Vec<String> = if r.argv.is_empty() { r.exec.iter().cloned().collect() } else { r.argv };
+                if !argv.is_empty() {
+                    out.extend(procs.pids_starting_with(&argv).into_iter().filter(|p| *p > 1));
+                }
+            }
+        }
+        let child = std::fs::read_to_string(self.p(&format!("/run/openrc/options/{name}/child_pid"))).unwrap_or_default();
+        out.extend(pid_of(&child));
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Waits for a service that is starting or stopping to finish doing so, up to `limit`.

@@ -5,6 +5,7 @@ import { api } from '../../api/client';
 import type { Lte as LteState, LteSettings } from '../../api/types';
 import { t } from '../../text/i18n';
 import { num } from '../../text/format';
+import { confirm } from '../../state/confirm';
 import { addRestartNotice } from '../../state/notices';
 import { advanced } from '../../state/prefs';
 import { errorText, save, useDraft, useFieldErrors } from '../../state/save';
@@ -27,6 +28,8 @@ export default function Lte() {
   const [busy, setBusy] = useState<string>();
 
   const act = async (action: 'power' | 'reset' | 'connect' | 'disconnect' | 'refresh') => {
+    // the mobile data connection drops while the modem restarts: whoever uses it is cut off
+    if (action === 'reset' && !(await confirm({ title: t('lte.resetTitle'), body: t('lte.resetBody'), confirm: t('lte.reset'), tone: 'danger' }))) return;
     setBusy(action);
     try {
       setLive('lte', await api.post('/lte/{action}', { path: { action } }));

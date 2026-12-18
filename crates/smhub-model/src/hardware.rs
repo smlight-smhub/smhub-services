@@ -89,12 +89,43 @@ impl RadioMode {
 
     /// The firmware server's `mode` family for this mode.
     pub fn server_mode(self) -> &'static str {
-        match self {
-            Self::ZigbeeCoordinator | Self::ZigbeeRouter => "zigbee",
-            Self::Thread => "thread",
-            Self::ZwaveEu | Self::ZwaveUs | Self::ZwaveAnz => "zwave",
+        match self.protocol() {
+            Protocol::Zigbee => "zigbee",
+            Protocol::Thread => "thread",
+            Protocol::Zwave => "zwave",
         }
     }
+
+    /// The kind of firmware: an app that uses a radio speaks one of them. Coordinator and
+    /// router firmware are both Zigbee; the Z-Wave regions are all Z-Wave.
+    pub fn protocol(self) -> Protocol {
+        match self {
+            Self::ZigbeeCoordinator | Self::ZigbeeRouter => Protocol::Zigbee,
+            Self::Thread => Protocol::Thread,
+            Self::ZwaveEu | Self::ZwaveUs | Self::ZwaveAnz => Protocol::Zwave,
+        }
+    }
+
+    /// Whether writing `to` over firmware `from` changes the kind of firmware. An unknown
+    /// `from` (never flashed through the hub) counts as no change, as in 1.x.
+    pub fn changes_protocol(from: Option<Self>, to: Self) -> bool {
+        from.is_some_and(|f| f.protocol() != to.protocol())
+    }
+
+    /// Whether the app that held the radio is started again after a flash: always after a
+    /// failed flash (the radio still runs what it ran), and after a successful one only when
+    /// the kind of firmware stays the same. Otherwise the app could not use the radio.
+    pub fn holder_starts_again(from: Option<Self>, to: Self, flashed: bool) -> bool {
+        !flashed || !Self::changes_protocol(from, to)
+    }
+}
+
+/// The kind of firmware a radio runs (see [`RadioMode::protocol`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    Zigbee,
+    Thread,
+    Zwave,
 }
 
 /// Everything the daemon knows about a model.
@@ -216,6 +247,36 @@ mod tests {
         assert_eq!(lookup(Some("nanomr5")).zigbee_adapter(), "ember");
         assert_eq!(lookup(Some("nanomr3")).zigbee_adapter(), "zstack");
         assert!(e.sd_slot && n.sd_slot && !lookup(Some("nanomr1")).sd_slot);
+    }
+
+    #[test]
+    fn protocol_changes() {
+        use RadioMode::*;
+        let changes = RadioMode::changes_protocol;
+        assert!(!changes(Some(ZigbeeCoordinator), ZigbeeCoordinator));
+        assert!(!changes(Some(ZigbeeCoordinator), ZigbeeRouter));
+        assert!(changes(Some(ZigbeeCoordinator), Thread));
+        assert!(changes(Some(Thread), ZigbeeRouter));
+        assert!(!changes(Some(ZwaveEu), ZwaveUs));
+        // unknown firmware is no change
+        assert!(!changes(None, Thread));
+        assert_eq!(Thread.server_mode(), "thread");
+        assert_eq!(ZwaveAnz.server_mode(), "zwave");
+    }
+
+    #[test]
+    fn holder_after_flash() {
+        use RadioMode::*;
+        let again = RadioMode::holder_starts_again;
+        // same kind: started again
+        assert!(again(Some(ZigbeeCoordinator), ZigbeeCoordinator, true));
+        // another kind, flashed: stays stopped
+        assert!(!again(Some(ZigbeeCoordinator), Thread, true));
+        assert!(!again(Some(Thread), ZigbeeCoordinator, true));
+        // a failed flash leaves the old firmware: started again
+        assert!(again(Some(ZigbeeCoordinator), Thread, false));
+        // unknown old firmware: as before
+        assert!(again(None, Thread, true));
     }
 
     #[test]

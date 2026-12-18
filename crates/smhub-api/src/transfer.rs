@@ -133,6 +133,36 @@ fn disposition(name: &str) -> HeaderValue {
     HeaderValue::from_str(&format!("attachment; filename=\"{safe}\"")).unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
+/// Send a child's output to the client in chunks of `chunk` bytes, then wait for it. When the
+/// client goes away (or the output cannot be read) the child is killed and its pipe closed
+/// first, so a waiting `tar` never blocks for ever. Whether the child ended with success.
+async fn stream_child(child: &mut tokio::process::Child, tx: &tokio::sync::mpsc::Sender<std::io::Result<Bytes>>, chunk: usize) -> bool {
+    use tokio::io::AsyncReadExt;
+    let mut complete = true;
+    if let Some(mut out) = child.stdout.take() {
+        let mut buf = vec![0u8; chunk];
+        loop {
+            match out.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Ok(Bytes::copy_from_slice(&buf[..n]))).await.is_err() {
+                        complete = false;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+    }
+    if !complete {
+        let _ = child.start_kill();
+    }
+    child.wait().await.is_ok_and(|s| s.success()) && complete
+}
+
 pub async fn file_get(State(hub): State<AppState>, Query(q): Query<PathQuery>) -> ApiResult<Response> {
     let p = q.path.ok_or_else(|| Error::invalid("path", "missing"))?;
     let (_, real) = hub.sys.resolve_file(&p)?;
@@ -143,22 +173,8 @@ pub async fn file_get(State(hub): State<AppState>, Query(q): Query<PathQuery>) -
         let mut c = hub.sys.command("tar");
         c.arg("-cf").arg("-").arg("-C").arg(&parent).arg(&name).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
         let mut child = c.spawn().map_err(|e| Error::Unavailable(format!("tar: {e}")))?;
-        let out = child.stdout.take().ok_or_else(|| Error::internal("tar output"))?;
         let stream = async_stream(move |tx| async move {
-            use tokio::io::AsyncReadExt;
-            let mut out = out;
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                match out.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if tx.send(Ok(Bytes::copy_from_slice(&buf[..n]))).await.is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-            let _ = child.wait().await;
+            stream_child(&mut child, &tx, 64 * 1024).await;
         });
         let mut r = (StatusCode::OK, Body::from_stream(stream)).into_response();
         r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-tar"));
@@ -317,25 +333,9 @@ pub async fn backup_archive(State(hub): State<AppState>, headers: HeaderMap, bod
             return Err(e.into());
         }
     };
-    let out = child.stdout.take();
     let h2 = Arc::clone(&hub);
     let stream = async_stream(move |tx| async move {
-        use tokio::io::AsyncReadExt;
-        if let Some(mut out) = out {
-            let mut buf = vec![0u8; 256 * 1024];
-            loop {
-                match out.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if tx.send(Ok(Bytes::copy_from_slice(&buf[..n]))).await.is_err() {
-                            let _ = child.start_kill();
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        let ok = child.wait().await.is_ok_and(|s| s.success());
+        let ok = stream_child(&mut child, &tx, 256 * 1024).await;
         let _ = std::fs::remove_file(&meta);
         start_all(&h2, &services).await;
         crate::hw::event(&h2, if ok { "backup_done" } else { "failed" });
@@ -353,7 +353,7 @@ pub struct RestoreBody {
     dry_run: bool,
 }
 
-fn info_json(hub: &AppState, m: &smhub_sys::backups::Metadata) -> Value {
+fn info_json(hub: &AppState, m: &smhub_sys::backups::Metadata, plan: &smhub_sys::backups::RestorePlan) -> Value {
     let home = format!("/home/{}", smhub_sys::DEVICE_USER);
     let me = hub.sys.eeprom().map(|e| e.uuid.clone());
     json!({
@@ -362,23 +362,27 @@ fn info_json(hub: &AppState, m: &smhub_sys::backups::Metadata) -> Value {
         "same_device": match (&m.device_id, &me) { (Some(a), Some(b)) => Some(a == b), _ => None },
         "apps": m.apps,
         "data_dirs": m.data_dirs.iter().filter(|d| **d != home).collect::<Vec<_>>(),
+        "skipped": plan.skipped(),
     })
 }
 
 /// Restore an archive as an operation, then restart the daemon so it reopens the restored
-/// database.
+/// database. The archive is checked first and only the folders D60 allows are written; the
+/// operation names the folders left untouched.
 fn restore_op(hub: &AppState, kind: &'static str, file: PathBuf, remove_after: bool) -> ApiResult<Response> {
     let op = hub.start_op(kind, None)?;
     let h2 = Arc::clone(hub);
     tokio::spawn(async move {
         op.progress(None, Some("verifying"));
         let r = async {
-            let meta = h2.sys.backup_metadata(&file).await?;
+            let extra = crate::routes::saved_extra_dirs(&h2).await?;
+            let (_, plan) = h2.sys.backup_prepare(&file, &extra).await?;
+            op.skipped(plan.skipped());
             op.progress(None, Some("stopping"));
             let services = running_app_services(&h2, false).await;
             stop_all(&h2, &services).await;
             op.progress(None, Some("restoring"));
-            let res = h2.sys.backup_restore(&file, &meta).await;
+            let res = h2.sys.backup_restore(&file, &plan).await;
             op.progress(None, Some("starting"));
             start_all(&h2, &services).await;
             res
@@ -410,8 +414,9 @@ pub async fn backup_restore(State(hub): State<AppState>, Json(b): Json<RestoreBo
         if up.received != up.size {
             return Err(Error::invalid("upload_id", "the upload is not complete").into());
         }
-        let meta = hub.sys.backup_metadata(&up.path).await?;
-        return Ok(Json(info_json(&hub, &meta)).into_response());
+        let extra = crate::routes::saved_extra_dirs(&hub).await?;
+        let (meta, plan) = hub.sys.backup_prepare(&up.path, &extra).await?;
+        return Ok(Json(info_json(&hub, &meta, &plan)).into_response());
     }
     let up = take_upload(&hub, &b.upload_id)?;
     restore_op(&hub, "backup_restore", up.path, true)
@@ -446,7 +451,88 @@ pub async fn factory_archive(State(hub): State<AppState>) -> ApiResult<Response>
     Ok(r)
 }
 
-pub async fn factory_restore(State(hub): State<AppState>) -> ApiResult<Response> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryRestoreBody {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// Whether a request to restore the factory backup asks for a dry run. No body restores; a body
+/// must be the JSON object, whatever its content type says, so that a request meant as a dry
+/// run is never taken for a restore.
+fn factory_dry_run(body: &[u8]) -> std::result::Result<bool, Error> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(false);
+    }
+    serde_json::from_slice::<FactoryRestoreBody>(body).map(|b| b.dry_run).map_err(|_| Error::invalid("dry_run", "send no body, or a JSON object with dry_run"))
+}
+
+/// Restore the factory backup; with `dry_run` only say what it holds and what a restore would
+/// leave untouched. A request without a body restores.
+pub async fn factory_restore(State(hub): State<AppState>, body: Bytes) -> ApiResult<Response> {
+    let dry_run = factory_dry_run(&body)?;
     let p = hub.sys.factory_backup().ok_or_else(|| Error::not_found("factory backup"))?;
+    if dry_run {
+        let extra = crate::routes::saved_extra_dirs(&hub).await?;
+        let (meta, plan) = hub.sys.backup_prepare(&p, &extra).await?;
+        return Ok(Json(info_json(&hub, &meta, &plan)).into_response());
+    }
     restore_op(&hub, "factory_restore", p, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_factory_restore_is_a_dry_run_only_when_it_says_so() {
+        assert!(!factory_dry_run(b"").unwrap_or(true));
+        assert!(!factory_dry_run(b" \n").unwrap_or(true));
+        assert!(!factory_dry_run(b"{}").unwrap_or(true));
+        assert!(!factory_dry_run(br#"{"dry_run":false}"#).unwrap_or(true));
+        assert!(factory_dry_run(br#"{"dry_run":true}"#).unwrap_or(false));
+        // anything else is refused, never restored
+        assert!(factory_dry_run(b"dry_run=true").is_err());
+        assert!(factory_dry_run(br#"{"dry_run":"yes"}"#).is_err());
+        assert!(factory_dry_run(br#"{"dryrun":true}"#).is_err());
+    }
+
+    /// A client that goes away after the first chunk: the child is killed and the task ends.
+    #[tokio::test]
+    async fn a_cancelled_download_stops_its_child() -> smhub_model::Result<()> {
+        let mut c = tokio::process::Command::new("yes");
+        c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+        let Ok(mut child) = c.spawn() else {
+            eprintln!("skipped: `yes` is needed for this test");
+            return Ok(());
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let task = tokio::spawn(async move { stream_child(&mut child, &tx, 1024).await });
+        assert!(rx.recv().await.is_some());
+        drop(rx);
+        let done = tokio::time::timeout(Duration::from_secs(10), task).await;
+        assert!(matches!(done, Ok(Ok(false))), "the child is stopped and the stream reports it incomplete");
+        Ok(())
+    }
+
+    /// A child that finishes: everything is sent and success is reported.
+    #[tokio::test]
+    async fn a_finished_download_reports_success() -> smhub_model::Result<()> {
+        let mut c = tokio::process::Command::new("printf");
+        c.arg("abc").stdout(std::process::Stdio::piped()).kill_on_drop(true);
+        let Ok(mut child) = c.spawn() else {
+            eprintln!("skipped: `printf` is needed for this test");
+            return Ok(());
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let task = tokio::spawn(async move { stream_child(&mut child, &tx, 1024).await });
+        let mut got = Vec::new();
+        while let Some(Ok(b)) = rx.recv().await {
+            got.extend_from_slice(&b);
+        }
+        assert_eq!(got, b"abc");
+        assert!(matches!(task.await, Ok(true)));
+        Ok(())
+    }
 }

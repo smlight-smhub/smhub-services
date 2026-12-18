@@ -243,6 +243,8 @@ export default function Accounts() {
   };
 
   const s = sec.data;
+  // accounts 1.x disabled cannot sign in, so they do not keep the hub reachable
+  const activeCount = users.data?.filter((u) => u.active).length ?? 0;
   return (
     <Page title={t('nav.accounts')} back={{ href: '/settings', label: t('nav.settings') }} subtitle={t('nav.accountsDesc')} narrow>
       {sec.error && !s ? (
@@ -296,11 +298,12 @@ export default function Accounts() {
                         <span class={c.itemTitle}>
                           {u.username}
                           {u.id === me?.id && <span class={`${c.tag} ${c.tagAccent}`}>{t('accounts.you')}</span>}
+                          {!u.active && <span class={c.tag}>{t('accounts.inactive')}</span>}
                         </span>
                       </div>
                       <span class={c.itemActions}>
                         <IconButton icon={Pencil} label={t('accounts.changeNamed', { name: u.username })} onClick={() => setEditing(u)} />
-                        {u.id !== me?.id && users.data!.length > 1 && <IconButton icon={Trash} label={t('accounts.removeNamed', { name: u.username })} onClick={() => void remove(u)} />}
+                        {u.id !== me?.id && activeCount - (u.active ? 1 : 0) >= 1 && <IconButton icon={Trash} label={t('accounts.removeNamed', { name: u.username })} onClick={() => void remove(u)} />}
                       </span>
                     </li>
                   ))}

@@ -126,10 +126,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reboot the hub */
+        /**
+         * Reboot the hub
+         * @description Refused with 409 (code busy) while an OS update, a radio flash or a backup or factory restore runs, as the restart would leave it unfinished; with force=true the hub restarts anyway. The hub's own button does not ask.
+         */
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description Restart or power off even while an operation that this would leave unfinished runs. */
+                    force?: components["parameters"]["PowerForce"];
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -161,10 +167,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Power the hub off */
+        /**
+         * Power the hub off
+         * @description As /system/reboot, the same 409 and force.
+         */
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description Restart or power off even while an operation that this would leave unfinished runs. */
+                    force?: components["parameters"]["PowerForce"];
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -624,7 +636,34 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Turn the live details (traffic, programs) on or off for the whole hub */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        live_details: boolean;
+                    };
+                };
+            };
+            responses: {
+                /** @description The metrics with the new setting */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Metrics"];
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
         trace?: never;
     };
     "/services": {
@@ -1014,7 +1053,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Install, remove, upgrade (202 with an operation); start, stop, restart, reset (200) */
+        /**
+         * Install, remove, upgrade (202 with an operation); start, stop, restart, reset (200)
+         * @description reset erases the app's settings and its data folders (`data_dirs`) and runs its setup script again. Only for apps whose `can_reset` is true; any other app answers 403 and nothing is stopped or deleted.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -1395,7 +1437,19 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Switch the Wi-Fi radio on or off */
+        /**
+         * Switch the Wi-Fi radio on or off; switch the hotspot on or off, or change its name or password
+         * @description The whole change is checked before anything is applied. The hotspot (D61)
+         *     answers `not_supported` on a hub whose `System.features.hotspot` is false
+         *     (switching it off is always accepted), `invalid_value` for a bad name or
+         *     password (field `ssid` or `password`), `hotspot_over_wifi` when switching it
+         *     on would end the Wi-Fi connection the request came through (the address the
+         *     browser asked for is the Wi-Fi's, or the browser is in the Wi-Fi's network
+         *     and in no other of the hub's), and `hotspot_failed`, with NetworkManager's
+         *     message, when it does not come up: one switched on by this request then
+         *     stays off, one that was on stays on. The answer comes when the hotspot is
+         *     up or down, which takes up to 60 s.
+         */
         patch: {
             parameters: {
                 query?: never;
@@ -1406,7 +1460,9 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        enabled: boolean;
+                        /** @description The Wi-Fi radio */
+                        enabled?: boolean;
+                        hotspot?: components["schemas"]["HotspotPatch"];
                     };
                 };
             };
@@ -1469,7 +1525,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Connect to a network, saving it */
+        /**
+         * Connect to a network, saving it
+         * @description A hotspot that is on is switched off first (the Wi-Fi has one radio); when the join fails it is switched on again. The name `smhub-hotspot` is refused: it belongs to the hotspot's connection.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -1898,7 +1957,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Flash firmware; the app using the radio is stopped and started again */
+        /**
+         * Flash firmware; the app using the radio is stopped and started again
+         * @description The app that holds the radio's port is stopped while the firmware is written and started again afterwards. When the flash succeeds and the new firmware is of another kind (Zigbee, Thread, Z-Wave; coordinator and router are both Zigbee) than the radio's saved mode, the app cannot use the radio: it stays stopped, its autostart setting is not changed, and the operation ends with step left_stopped. An unknown saved mode counts as the same kind.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2199,7 +2261,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Change the broker settings and restart it */
+        /**
+         * Change the broker settings and restart it
+         * @description Changes only what the page shows: the first listener, the first allow_anonymous, the first bridge, and password_file only when password sign-in is turned on and the file has none. Every other line, further listeners and bridges included, stays as it is. The file is replaced atomically; when the broker does not run with it, the old file is put back, the broker started again and the answer is the error mqtt_not_started.
+         */
         patch: {
             parameters: {
                 query?: never;
@@ -2396,7 +2461,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Change SSH access and restart the SSH server */
+        /**
+         * Change SSH access and restart the SSH server
+         * @description Refused (422, field password_auth) when the device user would have no way to sign in: both ways off, or password sign-in off without a usable key. Keys with the options cert-authority or expiry-time do not count. Root's keys are not managed here; root_login key_only is refused (field root_login) while key sign-in is off. sshd_config is replaced atomically; when sshd does not restart, the old file is put back, sshd restarted again and the error returned.
+         */
         patch: {
             parameters: {
                 query?: never;
@@ -2433,7 +2501,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Add a public key for the device user */
+        /**
+         * Add a public key for the device user
+         * @description One line: a key type (ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256/384/521, sk-ssh-ed25519@openssh.com, sk-ecdsa-sha2-nistp256@openssh.com), the key, an optional comment, separated by spaces or tabs. No options before the type, no certificates; the key must be well formed for its type (400, field key). The same key twice is a 409.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2463,7 +2534,7 @@ export interface paths {
         };
         /**
          * Remove a public key
-         * @description The fingerprint ("SHA256:" and base64, which uses "/" and "+") is a query parameter, so it reaches the hub intact.
+         * @description The fingerprint ("SHA256:" and base64, which uses "/" and "+") is a query parameter, so it reaches the hub intact. Refused (422, field fingerprint) when password sign-in is off and no usable key would remain; lines that are not keys stay in the file untouched.
          */
         delete: {
             parameters: {
@@ -2483,6 +2554,15 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Ssh"];
+                    };
+                };
+                /** @description The last usable key while password sign-in is off (field fingerprint) */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
                     };
                 };
                 default: components["responses"]["Error"];
@@ -2527,7 +2607,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Change the shared ports */
+        /**
+         * Change the shared ports
+         * @description A device (by its path or the device a link leads to) and a TCP port may each be used by one port only; otherwise the change is refused (422) with the field ports.<index>.device or ports.<index>.tcp_port of the second use.
+         */
         patch: {
             parameters: {
                 query?: never;
@@ -2770,7 +2853,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Restore an uploaded backup. With dry_run only its contents are reported. */
+        /**
+         * Restore an uploaded backup. With dry_run only its contents are reported.
+         * @description The archive is checked first (both with and without dry_run): every member must lie in a folder its metadata names and be a file, a folder or a link; a hard link must stay inside the restored folders. Otherwise the answer is an error and nothing changes. Only the home folder (merged), installed apps' data folders, the extra folders saved in the backup settings and new data folders of apps not installed here are written (D60); the others are listed in `skipped`. API tokens cannot restore.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2909,7 +2995,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Restore the factory backup */
+        /**
+         * Restore the factory backup. With dry_run only its contents are reported.
+         * @description Checked and restored as an uploaded backup is (D60); with dry_run the answer lists what it holds and the folders that would be left untouched (`skipped`), and nothing changes. Without a body it restores. API tokens cannot restore.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2917,8 +3006,24 @@ export interface paths {
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @default false */
+                        dry_run?: boolean;
+                    };
+                };
+            };
             responses: {
+                /** @description Contents (dry run) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BackupInfo"];
+                    };
+                };
                 202: components["responses"]["Operation"];
                 default: components["responses"]["Error"];
             };
@@ -4317,7 +4422,7 @@ export interface components {
     schemas: {
         Error: {
             error: {
-                /** @description Stable code the UI translates: unauthorized, forbidden, not_found, invalid_value, conflict, busy, unavailable, auth_failed, rate_limited, too_large, not_supported, internal; for Wi-Fi joins also wifi_not_found (field ssid) and wifi_wrong_password (field password). */
+                /** @description Stable code the UI translates: unauthorized, forbidden, not_found, invalid_value, conflict, busy, unavailable, auth_failed, rate_limited, too_large, not_supported, internal; for Wi-Fi joins also wifi_not_found (field ssid) and wifi_wrong_password (field password); for the hotspot also hotspot_over_wifi and hotspot_failed; for the MQTT broker's settings also mqtt_not_started. */
                 code: string;
                 /** @description English detail for logs and experts */
                 message: string;
@@ -4338,7 +4443,8 @@ export interface components {
             /** @description UUID from the EEPROM */
             device_id?: string | null;
             hostname: string;
-            os_version: string;
+            /** @description VERSION_ID from /etc/os-release; null when the OS does not say */
+            os_version: string | null;
             /** @description Version of smhubd */
             core_version: string;
             /** @description Version of the installed smhub-ui package. nginx sends the UI's files without cache headers, so a browser can run an older UI from its cache; a UI built for another version reloads the page once. */
@@ -4356,12 +4462,17 @@ export interface components {
             /** @description What this hub has. Pages for missing features are hidden. */
             features: {
                 wifi: boolean;
+                /** @description The Wi-Fi can run a hotspot (D61): NetworkManager lists wlan0, its driver can be an access point, wpa_supplicant was built with access-point mode (its D-Bus capabilities include "ap") and dnsmasq is installed. */
+                hotspot: boolean;
                 bluetooth: boolean;
                 /** @description A 4G module is fitted */
                 lte: boolean;
                 /** @description A Z-Wave module is fitted */
                 zwave: boolean;
+                /** @description A PoE module is fitted */
                 poe: boolean;
+                /** @description The board takes add-on modules (4G, Z-Wave, PoE) and the hub detects them */
+                module_slots: boolean;
                 /** @description The owner marked a UPS board as connected to J10 (PATCH /ups); nothing on the board is read */
                 ups: boolean;
                 ambient_light: boolean;
@@ -4377,6 +4488,22 @@ export interface components {
                 usb_role: boolean;
             };
             radios: components["schemas"]["RadioSlot"][];
+            boot: components["schemas"]["Boot"];
+        };
+        /** @description This boot and the ones before it, from the boot record (one row per boot, the last 100). A restart of the daemon alone, such as a package update, is not a boot. */
+        Boot: {
+            /** @description Seconds from the kernel's start until the daemon answered; null when the daemon did not start with this boot (it started more than 15 minutes later, or 2.0.x ran before it) */
+            ready_s: number | null;
+            /** @description Seconds from the kernel's start until the OS's api-ready service started (the light ring shows ready); null until then, on an OS without that service, and when the daemon did not start with this boot */
+            os_ready_s: number | null;
+            /** @description The longest run among the kept boots, the current one included */
+            uptime_longest_s: number;
+            /** @description Boots in the last 30 days that followed an earlier recorded boot */
+            restarts_30d: number;
+            /** @description Of those, the ones whose previous boot ended without a restart or power-off of the OS (power cut, crash, watchdog) */
+            unexpected_30d: number;
+            /** @description When the hub came back from the latest unexpected end in the last 30 days */
+            last_unexpected_at: components["schemas"]["Timestamp"] | null;
         };
         RadioSlot: {
             index: number;
@@ -4407,6 +4534,8 @@ export interface components {
             username: string;
             /** @description Stored with the account; every account has the same rights (decision D41) */
             admin: boolean;
+            /** @description false for an account 1.x disabled: it cannot sign in and does not count as the last account. Turning sign-in on with its name makes it active again (decision D41). */
+            active: boolean;
         };
         Preferences: {
             /** @description UI language, e.g. en, uk */
@@ -4479,6 +4608,33 @@ export interface components {
                 id: "user" | "sdcard";
                 path: string;
             })[];
+            /** @description Whether the hub reads `traffic` and `programs`; both are empty when not. Off unless turned on */
+            live_details: boolean;
+            /** @description Bytes received and sent per interface (not `lo`), in the order of `/proc/net/dev` */
+            traffic: components["schemas"]["Traffic"][];
+            /** @description Memory and CPU per OpenRC service, the largest memory first, at most 32; read at most every 10 s */
+            programs: components["schemas"]["Program"][];
+        };
+        Traffic: {
+            name: string;
+            /** @description Received since the interface came up */
+            rx_bytes: number;
+            /** @description Sent since the interface came up */
+            tx_bytes: number;
+            /** @description Bytes per second since the previous reading; null on the first reading, for a new interface, after a counter reset, or when the previous reading is older than 10 s */
+            rx_rate: number | null;
+            /** @description Bytes per second */
+            tx_rate: number | null;
+        };
+        Program: {
+            /** @description OpenRC service name */
+            service: string;
+            /** @description Resident memory of the service's processes in bytes; shared pages count in each program */
+            memory: number;
+            /** @description Share of the processor since the previous reading (10 s or more earlier, at most 60 s), on the base of cpu_percent; null on the first reading or for processes not seen at the previous one */
+            cpu_percent: number | null;
+            /** @description The service's root processes and their descendants */
+            processes: number;
         };
         Usage: {
             total: number;
@@ -4511,14 +4667,16 @@ export interface components {
             state: "running" | "succeeded" | "failed";
             progress?: number | null;
             /**
-             * @description Current step, a translation key. app_install, app_upgrade, apps_upgrade: installing. app_remove: removing. apps_refresh: updating_lists. radio_flash: downloading, stopping, preparing, flashing, writing, starting. os_update: preparing, downloading, verifying, writing, installing. backup_restore and factory_restore: verifying, stopping, restoring, starting.
+             * @description Current step, a translation key. app_install, app_upgrade, apps_upgrade: installing. app_remove: removing. apps_refresh: updating_lists. radio_flash: downloading, stopping, preparing, flashing, writing, starting; a succeeded radio_flash ends with left_stopped when the app that used the radio stays stopped (POST /radios/{index}/flash). os_update: preparing, downloading, verifying, writing, installing. backup_restore and factory_restore: verifying, stopping, restoring, starting.
              * @enum {string|null}
              */
-            step?: null | "installing" | "removing" | "updating_lists" | "downloading" | "stopping" | "preparing" | "flashing" | "writing" | "starting" | "verifying" | "restoring";
+            step?: null | "installing" | "removing" | "updating_lists" | "downloading" | "stopping" | "preparing" | "flashing" | "writing" | "starting" | "left_stopped" | "verifying" | "restoring";
             started_at: components["schemas"]["Timestamp"];
             finished_at?: components["schemas"]["Timestamp"] | null;
             error?: string | null;
             reboot_needed?: boolean;
+            /** @description backup_restore and factory_restore: the folders the backup names that the restore leaves untouched (D60). Left out when there are none. */
+            skipped?: components["schemas"]["SkippedFolder"][];
         };
         Apps: {
             apps: components["schemas"]["AppSummary"][];
@@ -4538,15 +4696,18 @@ export interface components {
             update_available: boolean;
             state?: components["schemas"]["ServiceState"] | null;
             is_service: boolean;
+            /** @description The app's OpenRC service; null when the app is not a service */
+            service: string | null;
             autostart: boolean;
             sidebar: boolean;
             web?: components["schemas"]["AppWeb"] | null;
             /** @description URL of the app's icon */
             icon?: string | null;
+            /** @description The feed's Homepage, only when it is an http: or https: address */
             homepage?: string | null;
             size?: number | null;
             required_os?: string | null;
-            /** @description The running OS meets required_os */
+            /** @description The running OS meets required_os; true when the OS does not say its version */
             compatible: boolean;
             /** @description Part of the hub itself; cannot be removed from the UI */
             system: boolean;
@@ -4564,10 +4725,13 @@ export interface components {
             data_dirs: string[];
             /** @description null: the app has no watchdog */
             watchdog: boolean | null;
+            /** @description The package asks for a reset (system.config_reset in its schema) and is not part of the hub */
             can_reset: boolean;
             has_changelog: boolean;
             /** @description Name for /logs/{name} */
             log?: string | null;
+            /** @description Whether the app's web port accepts a connection on the hub (one attempt of at most 300 ms when this is read); null when the app has no web page or is not running */
+            listening: boolean | null;
             /** @description Extra panels the UI shows for this app */
             extras: ("tailscale" | "thread")[];
         };
@@ -4585,7 +4749,17 @@ export interface components {
             }[];
             min?: number;
             max?: number;
+            /** @description A regular expression the value should match; a hint the UI checks, not the daemon */
             pattern?: string;
+            /** @description The package's text for a value that does not match `pattern` */
+            pattern_message?: string;
+            /** @description At most this many characters (the package's maxLength); the daemon refuses longer text */
+            max_length?: number;
+            /** @description An example the empty field shows */
+            placeholder?: string;
+            /** @description The package's hiddenBy: the field is shown only while this boolean setting is on */
+            hidden_by?: string;
+            /** @description A value is needed. An optional number may be sent as null: the stored value is removed and the default applies */
             required?: boolean;
             advanced?: boolean;
             /** @description The package marks the setting `read-only` (for example Z-Wave JS UI's security keys, which the app makes itself). It is shown but never written: a save that names it is refused. On a separator it covers the group's on/off switch. */
@@ -4627,6 +4801,11 @@ export interface components {
             gateway?: string | null;
             dns?: string[];
             speed_mbps?: number | null;
+            /**
+             * @description Ethernet only
+             * @enum {string|null}
+             */
+            duplex?: "full" | "half" | null;
         };
         IpSettings: {
             /** @enum {string} */
@@ -4637,6 +4816,7 @@ export interface components {
             mtu?: number | null;
             autoconnect?: boolean;
         };
+        /** @description While the hotspot runs, the Wi-Fi is not connected to a network: `state` is `disconnected`, `current` is null and `networks` is empty. */
         Wifi: {
             available: boolean;
             enabled: boolean;
@@ -4664,6 +4844,27 @@ export interface components {
                 in_use: boolean;
             }[];
             scanned_at?: components["schemas"]["Timestamp"] | null;
+            hotspot: components["schemas"]["Hotspot"];
+        };
+        /** @description The hub's own Wi-Fi network for phones and laptops (D61), NetworkManager's access-point connection `smhub-hotspot` on the 2.4 GHz band with WPA2. Off by default. The Wi-Fi has one radio: while the hotspot runs, the hub is not connected to a Wi-Fi network. Joining a network (`POST /wifi/connect`) switches the hotspot off. */
+        Hotspot: {
+            /** @description Switched on; it comes back after a restart */
+            enabled: boolean;
+            /** @description It runs now */
+            active: boolean;
+            /** @description Its network name; until one is chosen SMHUB- and the last four characters of the device id, e.g. SMHUB-12CD */
+            ssid: string;
+            /** @description Its WPA2 password, shown because it is there to be given to phones (unlike other secrets). Null until the hotspot is first switched on or given a password; the hub then makes one of 12 random characters in groups of four, e.g. k7mq-3xtd-p9wa. */
+            password: string | null;
+            /** @description While it runs, the hub's address for devices on the hotspot (usually 10.42.0.1); its web page is http://<address>/ */
+            address: string | null;
+        };
+        HotspotPatch: {
+            enabled?: boolean;
+            /** @description 1 to 32 bytes, no control characters, no space at either end */
+            ssid?: string;
+            /** @description 8 to 63 printable ASCII characters, no space at either end */
+            password?: string;
         };
         WifiConnect: {
             ssid: string;
@@ -4753,7 +4954,8 @@ export interface components {
         };
         Updates: {
             os: {
-                current: string;
+                /** @description The running OS version; null when the OS does not say, and then no release is newer */
+                current: string | null;
                 channel: components["schemas"]["Channel"];
                 /** @description Newest first */
                 releases: {
@@ -4761,9 +4963,13 @@ export interface components {
                     channel: components["schemas"]["Channel"];
                     /** @description Markdown */
                     changelog?: string | null;
+                    /** @description Newer than the running OS and, while restart_pending is set, newer than that version too. */
                     newer?: boolean;
                 }[];
+                /** @description A release is newer (see newer) */
                 update_available: boolean;
+                /** @description The OS version an update installed, which runs after the next restart of the hub; null when none waits. Kept in /run, so a restart of the daemon keeps it and a restart of the hub clears it. */
+                restart_pending: string | null;
                 checked_at?: components["schemas"]["Timestamp"] | null;
                 error?: string | null;
             };
@@ -4812,6 +5018,7 @@ export interface components {
             mode: "device" | "host";
             /** @description Mode that applies after a restart */
             pending_mode?: string | null;
+            /** @description Devices plugged in (lsusb); the USB controllers' own root hubs are left out */
             devices: {
                 /** @description vendor:product */
                 id: string;
@@ -4821,7 +5028,7 @@ export interface components {
         };
         Ssh: {
             password_auth: boolean;
-            root_login: boolean;
+            root_login: components["schemas"]["RootLogin"];
             pubkey_auth: boolean;
             state: components["schemas"]["ServiceState"];
             keys: {
@@ -4830,9 +5037,15 @@ export interface components {
                 comment?: string | null;
             }[];
         };
+        /**
+         * @description Whether root may sign in over SSH (PermitRootLogin): on (yes), key_only (prohibit-password; also how without-password, forced-commands-only and a file without the directive read) or off (no). A state the file already gives is not written again.
+         * @enum {string}
+         */
+        RootLogin: "on" | "key_only" | "off";
         SshPatch: {
             password_auth?: boolean;
-            root_login?: boolean;
+            /** @description One of the three states; true and false (on, off) are also taken. */
+            root_login?: components["schemas"]["RootLogin"] | boolean;
             pubkey_auth?: boolean;
         };
         SerialBridge: {
@@ -4888,6 +5101,17 @@ export interface components {
             same_device?: boolean | null;
             apps: string[];
             data_dirs: string[];
+            /** @description The folders the backup names that a restore leaves untouched (D60). */
+            skipped: components["schemas"]["SkippedFolder"][];
+        };
+        SkippedFolder: {
+            /** @description The folder */
+            path: string;
+            /**
+             * @description system: it belongs to the system (not the home folder, an installed app's data folder or an extra folder saved in this hub's backup settings). no_app: it looks like an app's data folder but exists here and belongs to no installed app. not_a_folder: it is not a real folder at that path on this hub (a link, or a file).
+             * @enum {string}
+             */
+            reason: "system" | "no_app" | "not_a_folder";
         };
         FactoryBackup: {
             available: boolean;
@@ -5174,6 +5398,8 @@ export interface components {
     parameters: {
         AppName: string;
         RadioIndex: number;
+        /** @description Restart or power off even while an operation that this would leave unfinished runs. */
+        PowerForce: boolean;
     };
     requestBodies: never;
     headers: never;

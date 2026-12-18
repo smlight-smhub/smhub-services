@@ -12,11 +12,12 @@ import { Button } from '../../kit/Button';
 import { ErrorState, Loading } from '../../kit/Feedback';
 import { Actions, Facts, Page, Section } from '../../kit/Page';
 import { checkIp, cleanIp, IpFields } from './IpFields';
-import { IfaceStatus, ifaceFacts } from './Overview';
+import { IfaceStatus, ifaceFacts, trafficOf } from './Overview';
 import c from '../common.module.css';
 
 export default function Ethernet() {
   const n = useLive('network');
+  const m = useLive('metrics');
   const { data, error, reload, sig } = useGet('/network/ethernet');
   const d = useDraft<IpSettings>(data);
   const errors = useFieldErrors();
@@ -36,7 +37,7 @@ export default function Ethernet() {
   return (
     <Page title={t('nav.ethernet')} back={{ href: '/network', label: t('nav.network') }} subtitle={t('nav.ethernetDesc')}>
       <Section title={t('eth.status')} icon={Cable} actions={eth && <IfaceStatus state={eth.state} />}>
-        {eth ? <Facts items={ifaceFacts(eth, advanced.value)} /> : n ? <p class="muted">{t('eth.none')}</p> : <Loading />}
+        {eth ? <Facts items={ifaceFacts(eth, advanced.value, trafficOf(m, eth.name))} /> : n ? <p class="muted">{t('eth.none')}</p> : <Loading />}
       </Section>
       <Section title={t('eth.settings')} id="settings">
         {error && !data ? (

@@ -76,9 +76,9 @@ checks it).
 
 | Area | In the web UI |
 |---|---|
-| Home | status at a glance, performance, apps, network, storage, radios, live data |
+| Home | status at a glance, performance with memory and CPU by app, apps, network with live traffic, storage, radios |
 | Apps | install, update, start, stop and configure apps (Zigbee2MQTT, Matterbridge, …) from the package feeds |
-| Network | Ethernet, Wi-Fi, mobile modem (LTE), VPN |
+| Network | Ethernet, Wi-Fi and a Wi-Fi hotspot (where the hub's OS allows it), mobile modem (LTE), VPN |
 | Radios | the Zigbee, Thread and Z-Wave radios: firmware, flashing, which app holds each |
 | Peripherals | buzzer, light ring and LEDs, night mode, infrared remote, buttons, USB |
 | Updates | OS updates and their release channel |
@@ -175,7 +175,7 @@ named, and why the package version of `2.0.0-beta.1` is `2.0.0~beta.1-1`, is in
 [docs/architecture.md](docs/architecture.md#version-numbers).
 
 ```bash
-gh release create v2.0.3 out/smhub-services_2.0.3-1_riscv64.ipk out/smhub-ui_2.0.3-1_all.ipk
+gh release create v2.1.0 out/smhub-services_2.1.0-1_riscv64.ipk out/smhub-ui_2.1.0-1_all.ipk
 ```
 
 ## Repository layout

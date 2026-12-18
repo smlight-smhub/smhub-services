@@ -1,7 +1,7 @@
 // ESPHome on the second core: built-in hardware, Bluetooth proxy, and the
 // encryption key Home Assistant needs.
 import { useState } from 'preact/hooks';
-import { Bluetooth, Cpu, Eye, EyeOff, KeyRound, RefreshCw, RotateCw, ScrollText } from 'lucide-preact';
+import { Bluetooth, Check, Cpu, Eye, EyeOff, KeyRound, RefreshCw, RotateCw, ScrollText } from 'lucide-preact';
 import { api } from '../../api/client';
 import type { Esphome as EspState, EsphomePatch } from '../../api/types';
 import { t } from '../../text/i18n';
@@ -15,8 +15,8 @@ import { toast } from '../../state/toasts';
 import { Button, IconButton, LinkButton } from '../../kit/Button';
 import { CopyButton } from '../../kit/Bits';
 import { Banner, ErrorState, Loading } from '../../kit/Feedback';
-import { Choice, Switch } from '../../kit/Field';
-import { Page, Rows, Section } from '../../kit/Page';
+import { Choice, Switch, TextField } from '../../kit/Field';
+import { Actions, Page, Rows, Section } from '../../kit/Page';
 import { ServiceStatus } from '../../kit/Status';
 import c from '../common.module.css';
 
@@ -27,12 +27,26 @@ export function newKey(): string {
   return btoa(String.fromCharCode(...b));
 }
 
+/** Whether a text is an ESPHome API key: 32 bytes in base64, 44 characters with one `=`. */
+export function validKey(k: string): boolean {
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(k)) return false;
+  try {
+    return atob(k).length === 32;
+  } catch {
+    return false;
+  }
+}
+
 export default function Esphome() {
   const { data, error, reload, sig } = useGet('/settings/esphome');
   const errors = useFieldErrors();
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [own, setOwn] = useState('');
+  const [saving, setSaving] = useState(false);
   const f = features.value;
+  const ownKey = own.trim();
+  const ownError = ownKey && !validKey(ownKey) ? t('esphome.ownKeyBad') : undefined;
 
   const patch = (body: EsphomePatch, message: string, undo?: EsphomePatch): Promise<EspState | undefined> =>
     save<EspState>({
@@ -49,6 +63,14 @@ export default function Esphome() {
     if (!(await confirm({ title: t('esphome.newKeyTitle'), body: t('esphome.newKeyBody'), confirm: t('esphome.newKey'), tone: 'danger' }))) return;
     await patch({ encryption_key: newKey() }, t('esphome.newKeyDone'));
     setShown(true);
+  };
+  const applyOwn = async (e: Event) => {
+    e.preventDefault();
+    if (!ownKey || ownError) return;
+    setSaving(true);
+    const r = await patch({ encryption_key: ownKey }, t('esphome.ownKeyDone'));
+    setSaving(false);
+    if (r) setOwn('');
   };
   const restart = async () => {
     setBusy(true);
@@ -106,6 +128,23 @@ export default function Esphome() {
                 {t('esphome.newKey')}
               </Button>
             </div>
+            <form class={c.form} onSubmit={(e) => void applyOwn(e)} noValidate>
+              <TextField
+                label={t('esphome.ownKey')}
+                hint={t('esphome.ownKeyHint')}
+                type="password"
+                mono
+                autoComplete="off"
+                value={own}
+                onValue={setOwn}
+                error={ownError}
+              />
+              <Actions>
+                <Button type="submit" icon={Check} busy={saving} disabled={!ownKey || !!ownError}>
+                  {t('esphome.ownKeyUse')}
+                </Button>
+              </Actions>
+            </form>
           </Section>
           <Section
             title={t('esphome.hardware')}

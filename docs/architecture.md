@@ -77,11 +77,11 @@ What 1.x stores and writes, in detail, is in
 | Other tables | `fileitem`, `alembic_version` | left as they are, so 1.x still accepts the database |
 | App config files | the files each `schema.json` names | the same setting gives the same file |
 | OS config files | hostname, time zone, USB mode, SSH, mosquitto and its password file, serial bridge, the opkg channel file | same files, same formats; the serial bridge's file is written in the form the hub's ser2net reads, and 1.x's form is still read (D58) |
-| Network connections | NetworkManager's own store | the same connection names are updated, never duplicated |
+| Network connections | NetworkManager's own store | the same connection names are updated, never duplicated; the hotspot is one connection of its own, `smhub-hotspot` (D61) |
 | Autostart and watchdog | OpenRC runlevels; flag files in `/opt/share/services/` | same |
 | App web addresses | stunnel entries; port = the app's port + 20000 | same ports |
 | ESPHome and RTOS settings | device-tree overlays, the key in the RTOS firmware, the Bluetooth mode file | same |
-| Backups | `tar.xz` with `metadata.json`; the factory backup folder | same format in both directions |
+| Backups | `tar.xz` with `metadata.json`; the factory backup folder | same format in both directions; a restore writes only into the home folder, installed apps' data folders, the extra folders saved in this hub's backup settings and new data folders of apps not installed here, and leaves every other folder the backup names untouched (D60) |
 | Package behaviour | post-install seeds the database if missing; the OTA hook reinstalls core packages | same |
 
 A database at an older revision of 1.x's schema is brought to its last one
@@ -129,7 +129,8 @@ the image is changed for other reasons:
   database to the last 1.x revision. With sign-in on, users sign in once more.
 - **Going back:** installing the 1.x packages (`opkg install
   --force-downgrade`) gives 1.x back, and it finds the database as it left
-  it. 1.x ignores the daemon's own file, `smhubd.db`.
+  it. 1.x ignores the daemon's own file, `smhubd.db`. A hotspot that is on
+  stays on, as NetworkManager starts it, and 1.x has no switch for it (D61).
   `tests/hub/downgrade_upgrade.sh` does the round trip and checks it.
 
 ## API v2
@@ -155,14 +156,14 @@ connections only there.
 
 | Resource | Holds |
 |---|---|
-| `health`, `system` | a check that the daemon answers; model, hardware and features, versions, time zone, sign-in mode, first-run state (D10) |
+| `health`, `system` | a check that the daemon answers; model, hardware and features, versions, time zone, sign-in mode, first-run state (D10); this boot's ready time, the longest run and recent restarts |
 | `session`, `security`, `users`, `tokens`, `preferences` | sign-in, the sign-in switch, accounts, API tokens for other programs (D55), per-user language, formats, UI level and home page layout |
 | `apps`, `apps/{name}` | the store list, installed apps, their state, settings, changelog and icon; the Tailscale and Thread status of those apps |
 | `services` | OpenRC state of system services and apps; start, stop, restart |
-| `network`, `wifi`, `vpn`, `lte` | interfaces and Ethernet, Wi-Fi connections and scans, the WireGuard tunnel, the modem |
+| `network`, `wifi`, `vpn`, `lte` | interfaces and Ethernet, Wi-Fi connections and scans, the hotspot (D61), the WireGuard tunnel, the modem |
 | `radios` | the radios of this model, their firmware and flashing |
 | `updates` | OS releases, the release channel, installing an OS update |
-| `metrics` | CPU, memory, storage, load, uptime |
+| `metrics` | CPU, memory, storage, load, uptime; with "Live app and network details" on (D62), traffic per interface, and memory and CPU per service |
 | `operations` | work that takes time, and its progress |
 | `hardware`, `ir`, `ups` | the buzzer, the light ring, the LEDs and the buttons; infrared; the UPS board ([peripherals.md](peripherals.md)) |
 | `settings/…` | hub name and time zone, the time zone list, the MQTT broker and its users, USB, SSH and its keys, the serial bridge, ESPHome, backups, hardware |
@@ -195,7 +196,12 @@ backup) answers at once with an operation. Its progress and result arrive as
 events and can also be read with a GET, so a page opened later, or a second
 browser, sees the same progress. Operations of one kind and target run one at
 a time, app operations one at a time, and an OS update or a restore excludes
-every other operation. Creating a backup is not an operation: the archive is
+every other operation. An operation whose task ends without a result (it
+panicked or was cancelled) fails with the error `interrupted`, so it never
+stays running. While an OS update, a radio flash or a restore runs, a restart
+or power-off through the API is refused (409, `busy`) unless the request
+says `force`; the UI then asks "Restart anyway". The hub's own button does
+not ask. Creating a backup is not an operation: the archive is
 streamed to the browser as it is made.
 
 ## Daemon
@@ -257,6 +263,23 @@ A panic inside a handler ends that request only (D44).
   session and API token hashes, new per-user preferences such as the UI level
   and the home page layout, the hardware settings, infrared codes, and
   bookkeeping.
+- **The boot record** (table `boots` in `smhubd.db`): one row per boot of the
+  hub, found again by the kernel's boot id, so a restart of the daemon alone
+  (a package update) adds none. A row holds the kernel's start by the clock
+  (written again at every heartbeat, as the clock is right only once NTP has
+  set it), the uptime at which the daemon answered and at which the OS's
+  `api-ready` service started (both only from a daemon that started with the
+  boot and saw it happen: the clock cannot date either afterwards, because it
+  starts from a saved time and is set later), the latest uptime known, and whether the boot
+  ended on purpose (OpenRC's runlevel read `reboot` or `shutdown` at the stop
+  signal, or the API was asked to restart or power off). A boot ends when the
+  next one adds its row; it ended unexpectedly when it was not planned. The
+  `system` resource shows a summary kept in memory, built at start and after
+  each heartbeat.
+- **One small file in RAM:** `/run/smhubd-update-pending` holds the OS
+  version `rauc install` wrote, until the hub restarts (`/run` is emptied
+  then). A restart of the daemon keeps it: the updates resource reports it as
+  `restart_pending` and offers neither that version nor older ones meanwhile.
 - **Most real state is in neither.** App settings live in each app's own files,
   network settings in NetworkManager, packages in opkg, services in OpenRC. The
   daemon reads those sources when asked and does not keep a copy.
@@ -288,11 +311,11 @@ A panic inside a handler ends that request only (D44).
 | Packages: list, install, remove, upgrade | opkg's own lists and status file for reading; `opkg` for actions (D50) |
 | App descriptions | each package's `schema.json` under `/var/lib/opkg/info/` |
 | App and OS config files | readers and writers for JSON, YAML, flat `key value` and one-value files, driven by the registry in the database |
-| Network | `nmcli` in terse mode; changes followed with `nmcli monitor` while a network page is open; WireGuard as a NetworkManager keyfile (D24) |
+| Network | `nmcli` in terse mode; changes followed with `nmcli monitor` while a network page is open; WireGuard as a NetworkManager keyfile (D24); the hotspot as NetworkManager's own access-point connection, and whether the hub can run one from `nmcli`, wpa_supplicant's D-Bus capabilities (`dbus-send`) and `dnsmasq` on the path (D61) |
 | OS update | `rauc install`, its progress lines parsed (D24); the release list from the update server through `curl`, cached for an hour and checked daily |
 | Hostname, time zone, USB mode | their files under `/etc`, and the `hostname` command for a new name; the time zone list from the OS's index of current zone names (`zone.tab`), each zone once, and a zone given by an old name saved under its current one; the UTC offset for night mode and quiet hours from `date +%z`, read at most every ten minutes and again at once after the time zone is changed |
-| MQTT broker | `mosquitto.conf` through the line-preserving editor; users in its password file, in Mosquitto's `$7$` format (D53) |
-| SSH | three `sshd_config` directives through the line-preserving editor; the device user's `authorized_keys` |
+| MQTT broker | `mosquitto.conf` through the line-preserving editor, changing only the first listener and the first bridge; put back when the broker does not start with it; users in its password file, in Mosquitto's `$7$` format (D53) |
+| SSH | three global `sshd_config` directives, read and changed as sshd reads them (keywords in any case, the first one wins, nothing after the first `Match`), every other line kept; root sign-in in three states, `yes`, `prohibit-password` (also read from `without-password`, `forced-commands-only` and a missing line, which stay until the user picks another state) and `no`; the device user's `authorized_keys` |
 | Serial bridge | `/etc/ser2net/ser2net.yaml` in the form ser2net reads (D58) |
 | GPIO | libgpiod tools, lines by name, held only while used (D25); `i2cdetect` for the UPS board's bus scan |
 | The hub's own hardware | the buzzer's PWM output, the light ring's SPI bus, the LEDs through the libgpiod tools, the buttons through the kernel's key events, infrared through `ir-ctl` and `ir-keytable`; what the second core owns through ESPHome's native API (D54) |
@@ -313,10 +336,23 @@ the hub it is `/`. On a development PC it is a throwaway directory, and
 
 **One owner per device.** A serial port or a GPIO line is held by one program.
 When the daemon needs a port that an app holds (to flash a radio), it stops that
-app's service first and starts it again afterwards, as 1.x does. The serial
-bridge shows which app holds a port. Whether the bridge really shares a port is
-read from the kernel's TCP tables, not from OpenRC: ser2net runs on, counted as
-started, when it refuses its file (D58).
+app's service first and starts it again afterwards, as 1.x does. When the
+flash succeeds and the radio now runs another kind of firmware than its saved
+mode (Zigbee, Thread or Z-Wave; coordinator and router are both Zigbee), the
+app cannot use the radio: the service stays stopped, its note is removed so the
+next start does not start it either, and its autostart setting is unchanged. An
+unknown saved mode counts as the same kind, as in 1.x. The flash
+helper has always ended before the service starts again: on a time limit
+(Limits) the daemon stops it (SIGTERM, then SIGKILL) first. The daemon notes the
+stopped service in `/mnt/user/.smhubd/radio-<slot>.stopped` while the flash
+runs. When the daemon itself stops, a running flash has up to 24 s to finish
+(1.x waits 30 s; OpenRC sends SIGKILL 30 s after SIGTERM), then its helper is
+stopped and the service stays stopped. At the next start the daemon starts every
+service a note names unless it already runs, removes the notes and any leftover
+`radio-*.fw`, and logs it. The serial bridge shows which app holds a port.
+Whether the bridge really shares a port is read from the kernel's TCP tables,
+not from OpenRC: ser2net runs on, counted as started, when it refuses its file
+(D58).
 
 ### Hardware models
 
@@ -326,6 +362,11 @@ which peripherals and slots the board has (light ring, buzzer, infrared,
 microSD, the 4G slot, add-on detection). The radio page, the app defaults (for
 example the Zigbee adapter type) and the `system` resource all come from it
 (D27).
+
+The fitted add-on modules (4G, Z-Wave, PoE) are read from their detection
+lines with `gpioget`, by one reader at a time, and kept for ten minutes. A
+line that cannot be read (a second `gpioget` on a line gets "busy") leaves the
+module as it was last seen, and the lines are read again after 30 seconds.
 
 ### Limits
 
@@ -341,10 +382,13 @@ in `crates/smhub-api/src/state.rs` (`limits`).
 | Commands | a time limit each, set per command: mostly 5 s, 90 s for a service action, an hour to extract a backup; output kept up to 4 MiB |
 | Event connections | 16; a message from the browser at most 64 KiB |
 | Event bus capacity | 256 messages |
-| Live metrics | every 3 s, only while a page shows them |
+| Live metrics | every 3 s, only while a page shows them; traffic and programs only while "Live app and network details" is on (D62) |
+| Traffic | 16 interfaces; a rate needs a previous reading at most 10 s old |
+| Programs | 32 listed; the processes are read at most every 10 s, 1,024 of them at most, and the list is answered from memory in between; kernel threads are read once a minute and skipped in between; previous CPU ticks kept for 1,024 processes and used for at most 60 s; a service's root processes are read again when OpenRC's folders change or one is gone, and at least every 60 s |
 | Log followers | 4 |
 | Web terminal sessions | 2 |
 | Folder listing | 5,000 entries |
+| Backup check | one listed member name at most 64 KiB; the listing is read as a stream, never held whole |
 | Password checks at once | 1 |
 | Failed sign-ins | 10 a minute for the whole hub, then refused until the minute has passed; an unknown name waits 400 ms |
 | Store queue | 64 jobs |
@@ -353,6 +397,7 @@ in `crates/smhub-api/src/state.rs` (`limits`).
 | Cached update check | 1 hour; checked 10 minutes after start, then daily; changelogs of the newest 4 releases per channel |
 | Text downloaded with `curl` | 4 MiB |
 | Operations kept | the last 20 |
+| Radio flash | 15 minutes in all; 120 s without a line from the helper fails it; either way the helper gets SIGTERM, then SIGKILL after 3 s; at shutdown a running flash has 24 s to finish, then 4 s after its helper is told to stop; no new operation starts while the daemon stops |
 | Sessions | 30 days |
 | API tokens | 32; last use written at most once a minute |
 | ESPHome API connection | 1; 32 commands and 64 events waiting; 256 entities; reconnects after 1–60 s; the hub pings after 30 s of quiet; silence of 90 s ends it |
@@ -363,6 +408,8 @@ in `crates/smhub-api/src/state.rs` (`limits`).
 | Hardware activity kept | the last 100 lines, in memory |
 | Serial bridge | 4 ports; after a save, ser2net's ports are waited for at most 2 s |
 | User melodies | 32 |
+| Boot records | the last 100; one heartbeat write every 30 minutes, in the upload sweep: the boot record's only periodic write. One such write puts 68 KiB on the hub's flash (f2fs, SQLite with `synchronous = FULL`), so 3.3 MiB a day |
+| Hotspot | a network name of 1 to 32 bytes and a password of 8 to 63 printable ASCII characters (WPA2); switching it on waits up to 60 s for NetworkManager; its probe runs with the other features (at most every ten minutes), `nmcli` 20 s and `dbus-send` 5 s each; the number of phones on it is not limited by the hub (the Wi-Fi driver's and dnsmasq's own limits apply) |
 
 ## Web UI
 
@@ -441,6 +488,11 @@ advanced level, as do the SSH, serial bridge and USB pages.
   that (D31); the build fails above it.
 - The content security policy is a `meta` tag in the built `index.html`, since
   nginx is not changed (D43).
+- The web app manifest (`/manifest.json`) and its icons are static files in
+  `/opt/smhub-ui` beside `index.html` (D59). The first-load report
+  (`ui/scripts/size-report.mjs`) counts every file `index.html` links, so the
+  manifest and the Apple touch icon; the larger icons load only when a browser
+  installs the app.
 
 ## Security
 
@@ -452,11 +504,12 @@ advanced level, as do the SSH, serial bridge and USB pages.
 | Passwords | Argon2; legacy bcrypt hashes still verify and are upgraded at next sign-in; one check at a time (D41) |
 | Sessions | random token in an `HttpOnly`, `SameSite=Strict` cookie for `/api/v2` and `/ws/v2`; only its hash is stored; sign-out is immediate (D41) |
 | Accounts | every account can do everything; the `admin` flag is stored and shown but grants nothing extra (D41) |
-| API tokens | sent as `Authorization: Bearer`; only the hash is stored; refused on sign-in, account, token and terminal routes (D55) |
+| API tokens | sent as `Authorization: Bearer`; only the hash is stored; refused on sign-in, account, token, terminal and backup restore routes (D55, D60) |
 | Sign-in attempts | limited for the whole hub. Not per client address: behind stunnel and nginx every client appears as 127.0.0.1 |
 | Local socket | mode 0660, group of the device user; the caller's user ID is checked, and only root and the device user are accepted (D42) |
-| Web terminal and file manager | signed-in users, at the advanced level of the UI; the shell runs as the device user, not root; the file manager writes only where the device user owns the file |
-| Uploads | streamed to disk on the user partition with a size limit; a backup's `metadata.json` and folders are checked before anything is extracted |
+| SSH access | a change never leaves the hub without a way in: password sign-in goes off, and the last key goes, only while a well-formed key without limiting options remains; `sshd_config` is replaced atomically and put back when sshd does not restart; one SSH change at a time. The way in kept is the device user's: root's keys are not managed by the hub, so root "key only" is allowed whenever "off" is, and refused while key sign-in is off |
+| Web terminal and file manager | signed-in users, at the advanced level of the UI; the shell runs as the device user, not root; the file manager writes only where the device user owns the file, never through a link that leads nowhere or out of its folders, and opens files for writing without following a link at the last part |
+| Uploads | streamed to disk on the user partition with a size limit; a backup's folders and every member are checked before anything is emptied or extracted (D60) |
 | Secrets | never logged; never returned by a GET, which says only whether one is set |
 | In the browser | strict content security policy; package text sanitised; app iframes never see the session (D43) |
 

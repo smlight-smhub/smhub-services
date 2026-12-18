@@ -3,6 +3,7 @@
 
 pub mod apps;
 pub mod auth;
+pub mod boots;
 pub mod error;
 pub mod hw;
 pub mod prefs;
@@ -39,7 +40,7 @@ pub fn router(hub: AppState) -> Router {
         .route("/api/v2/users", get(auth::users_list).post(auth::users_create))
         .route("/api/v2/users/{id}", axum::routing::patch(auth::users_patch).delete(auth::users_delete))
         .route("/api/v2/preferences", get(prefs::get).patch(prefs::patch))
-        .route("/api/v2/metrics", get(r::metrics))
+        .route("/api/v2/metrics", get(r::metrics).patch(r::metrics_patch))
         .route("/api/v2/services", get(r::services))
         .route("/api/v2/services/{name}/{action}", post(r::service_action))
         .route("/api/v2/operations", get(r::operations))

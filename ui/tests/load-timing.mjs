@@ -19,7 +19,7 @@ async function load(context, label) {
   const t0 = Date.now();
   await page.goto(hub + '/');
   // usable: the overall status and the apps card show real content
-  await page.getByRole('heading', { name: /Everything is running|needs attention|is stopped/i }).waitFor({ timeout: 30000 });
+  await page.getByRole('heading', { name: /Everything is running|needs? your attention|is stopped/i }).waitFor({ timeout: 30000 });
   await page.getByRole('region', { name: 'Apps' }).getByRole('listitem').first().waitFor({ timeout: 30000 });
   const t1 = Date.now();
   const before = reqs.filter((r) => r.t <= t1);

@@ -49,7 +49,16 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     created INTEGER NOT NULL,
     last_used INTEGER
 );
-PRAGMA user_version = 2;
+CREATE TABLE IF NOT EXISTS boots (
+    id INTEGER PRIMARY KEY,
+    booted_at INTEGER NOT NULL,
+    ready_s REAL,
+    os_ready_s REAL,
+    last_seen_s REAL NOT NULL,
+    planned INTEGER NOT NULL DEFAULT 0,
+    boot_id TEXT
+);
+PRAGMA user_version = 3;
 ";
 
 pub(crate) fn open(path: &Path) -> Result<Connection> {
@@ -92,6 +101,28 @@ pub struct TokenRow {
     pub user_id: String,
     pub created: i64,
     pub last_used: Option<i64>,
+}
+
+/// Boot records kept (`docs/architecture.md`, "Limits"); older ones go at the next insert.
+pub const BOOTS_KEPT: usize = 100;
+
+/// One boot of the hub (the boot record).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BootRow {
+    pub id: i64,
+    /// Unix time of the kernel's start: the clock now minus the uptime, written again at every
+    /// heartbeat because the hub's clock is only right once NTP has set it.
+    pub booted_at: i64,
+    /// Uptime when the daemon was ready; `None` when the daemon did not start with the boot.
+    pub ready_s: Option<f64>,
+    /// Uptime when the OS's `api-ready` service started; `None` until then, or without it.
+    pub os_ready_s: Option<f64>,
+    /// The latest uptime known for this boot.
+    pub last_seen_s: f64,
+    /// The boot ended on purpose (a restart or power-off of the OS).
+    pub planned: bool,
+    /// The kernel's id of the boot (`/proc/sys/kernel/random/boot_id`).
+    pub boot_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +295,60 @@ impl Db {
         Ok(n > 0)
     }
 
+    /// The kept boot records, oldest first.
+    pub fn boots(&self) -> Result<Vec<BootRow>> {
+        let mut st = self
+            .own
+            .prepare_cached("SELECT id, booted_at, ready_s, os_ready_s, last_seen_s, planned, boot_id FROM boots ORDER BY id")
+            .map_err(sql_err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(BootRow {
+                    id: r.get(0)?,
+                    booted_at: r.get(1)?,
+                    ready_s: r.get(2)?,
+                    os_ready_s: r.get(3)?,
+                    last_seen_s: r.get(4)?,
+                    planned: r.get::<_, i64>(5)? != 0,
+                    boot_id: r.get(6)?,
+                })
+            })
+            .map_err(sql_err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)
+    }
+
+    /// Add a boot (its `id` is ignored) and keep the newest [`BOOTS_KEPT`]; returns the new id.
+    pub fn add_boot(&mut self, b: &BootRow) -> Result<i64> {
+        let tx = self.own.transaction().map_err(sql_err)?;
+        tx.execute(
+            "INSERT INTO boots (booted_at, ready_s, os_ready_s, last_seen_s, planned, boot_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![b.booted_at, b.ready_s, b.os_ready_s, b.last_seen_s, i64::from(b.planned), b.boot_id],
+        )
+        .map_err(sql_err)?;
+        let id = tx.last_insert_rowid();
+        tx.execute("DELETE FROM boots WHERE id NOT IN (SELECT id FROM boots ORDER BY id DESC LIMIT ?1)", [BOOTS_KEPT as i64]).map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        Ok(id)
+    }
+
+    /// A boot is still running: its start by the clock now, its latest uptime, and whether it
+    /// ends on purpose (once set, it stays set).
+    pub fn boot_seen(&self, id: i64, booted_at: i64, last_seen_s: f64, planned: bool) -> Result<()> {
+        self.own
+            .execute(
+                "UPDATE boots SET booted_at = ?2, last_seen_s = MAX(last_seen_s, ?3), planned = MAX(planned, ?4) WHERE id = ?1",
+                params![id, booted_at, last_seen_s, i64::from(planned)],
+            )
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// The OS said it is ready: written once per boot.
+    pub fn boot_os_ready(&self, id: i64, os_ready_s: f64) -> Result<()> {
+        self.own.execute("UPDATE boots SET os_ready_s = ?2 WHERE id = ?1 AND os_ready_s IS NULL", params![id, os_ready_s]).map_err(sql_err)?;
+        Ok(())
+    }
+
     /// Record a token's use, at most once a minute per token (the caller decides when).
     pub fn token_used(&self, id: &str, at: i64) -> Result<()> {
         self.own.execute("UPDATE api_tokens SET last_used = ?2 WHERE id = ?1", params![id, at]).map_err(sql_err)?;
@@ -314,6 +399,46 @@ mod tests {
         db.token_used("t", 9)?;
         assert_eq!(db.tokens()?.first().and_then(|t| t.last_used), Some(9));
         assert!(db.delete_token("t")?);
+        Ok(())
+    }
+
+    fn boot(booted_at: i64, ready_s: Option<f64>, boot_id: &str) -> BootRow {
+        BootRow { id: 0, booted_at, ready_s, os_ready_s: None, last_seen_s: ready_s.unwrap_or(0.0), planned: false, boot_id: Some(boot_id.into()) }
+    }
+
+    #[test]
+    fn boots_heartbeat_os_ready_and_end() -> Result<()> {
+        let mut db = memory()?;
+        let a = db.add_boot(&boot(1_000, Some(4.2), "a"))?;
+        db.boot_seen(a, 1_010, 1_800.0, false)?;
+        // an older uptime never lowers the latest one
+        db.boot_seen(a, 1_010, 900.0, false)?;
+        db.boot_os_ready(a, 12.5)?;
+        db.boot_os_ready(a, 99.0)?;
+        db.boot_seen(a, 1_010, 2_000.0, true)?;
+        // once planned, a later write without it keeps it
+        db.boot_seen(a, 1_010, 2_001.0, false)?;
+        let b = db.add_boot(&boot(5_000, None, "b"))?;
+        let rows = db.boots()?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            BootRow { id: a, booted_at: 1_010, ready_s: Some(4.2), os_ready_s: Some(12.5), last_seen_s: 2_001.0, planned: true, boot_id: Some("a".into()) }
+        );
+        assert_eq!((rows[1].id, rows[1].ready_s, rows[1].planned), (b, None, false));
+        Ok(())
+    }
+
+    #[test]
+    fn boots_keep_the_newest_hundred() -> Result<()> {
+        let mut db = memory()?;
+        for i in 0..105 {
+            db.add_boot(&boot(i, Some(4.0), &i.to_string()))?;
+        }
+        let rows = db.boots()?;
+        assert_eq!(rows.len(), BOOTS_KEPT);
+        assert_eq!(rows.first().map(|r| r.booted_at), Some(5));
+        assert_eq!(rows.last().map(|r| r.booted_at), Some(104));
         Ok(())
     }
 }

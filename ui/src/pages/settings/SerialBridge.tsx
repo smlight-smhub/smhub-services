@@ -38,7 +38,10 @@ export default function SerialBridge() {
   const list = ports ?? data?.ports ?? [];
   const local = ports ? check(ports) : {};
 
-  const set = (i: number, patch: Partial<SerialBridgePort>) => setPorts(list.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const set = (i: number, patch: Partial<SerialBridgePort>) => {
+    errors.value = {};
+    setPorts(list.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  };
   const add = () => {
     const free = data?.available_ports.find((a) => !a.in_use_by && !list.some((p) => p.device === a.path));
     const nextPort = Math.max(6637, ...list.map((p) => p.tcp_port)) + 1;
@@ -137,7 +140,7 @@ export default function SerialBridge() {
                         label={t('serial.device')}
                         value={p.device}
                         onValue={(v) => set(i, { device: v })}
-                        error={local[`${i}.device`]}
+                        error={local[`${i}.device`] ?? errors.value[`ports.${i}.device`]}
                         options={[
                           ...(p.device ? [] : [{ value: '', label: t('common.choose'), disabled: true }]),
                           ...data.available_ports.map((a) => ({
@@ -148,7 +151,7 @@ export default function SerialBridge() {
                           ...(p.device && !data.available_ports.some((a) => a.path === p.device) ? [{ value: p.device, label: p.device }] : []),
                         ]}
                       />
-                      <NumberField label={t('serial.tcpPort')} min={1} max={65535} value={p.tcp_port} onValue={(v) => set(i, { tcp_port: v ?? 0 })} error={local[`${i}.tcp_port`]} />
+                      <NumberField label={t('serial.tcpPort')} min={1} max={65535} value={p.tcp_port} onValue={(v) => set(i, { tcp_port: v ?? 0 })} error={local[`${i}.tcp_port`] ?? errors.value[`ports.${i}.tcp_port`]} />
                       <SelectField label={t('serial.baud')} value={String(p.baud)} onValue={(v) => set(i, { baud: Number(v) })} options={BAUDS.map((b) => ({ value: String(b), label: num(b) }))} />
                       <IconButton icon={Trash} label={t('serial.removePort', { n: String(i + 1) })} onClick={() => setPorts(list.filter((_, j) => j !== i))} class={s.portRemove} />
                     </li>

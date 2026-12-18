@@ -5,7 +5,7 @@ import { CircleCheck, Cpu, Radio as RadioIcon, TriangleExclamationPoint, Zap } f
 import { api } from '../../api/client';
 import type { Firmware, Radio, RadioMode } from '../../api/types';
 import { t } from '../../text/i18n';
-import { operationById, operationStep, startOperation, latestOperation } from '../../state/operations';
+import { latestOperation, operationById, operationStep, startOperation, useStillFinishing } from '../../state/operations';
 import { advanced } from '../../state/prefs';
 import { errorText } from '../../state/save';
 import { useLive } from '../../state/store';
@@ -22,6 +22,9 @@ import c from '../common.module.css';
 
 const IEEE = /^[0-9A-Fa-f]{16}$/;
 
+/** The kind of firmware a mode is (zigbee, thread, zwave), as the daemon's `RadioMode::protocol`. */
+const kind = (m: RadioMode): 'zigbee' | 'thread' | 'zwave' => (m.startsWith('zigbee') ? 'zigbee' : m.startsWith('zwave') ? 'zwave' : 'thread');
+
 function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => void }) {
   const [mode, setMode] = useState<RadioMode | undefined>();
   const [list, setList] = useState<Firmware[] | null>(null);
@@ -33,6 +36,7 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
   /** The app that used the radio when the flash started: the hub stops it and starts it again. */
   const [hadApp, setHadApp] = useState<string | null>(null);
   const op = operationById(opId);
+  const finishing = useStillFinishing(op);
 
   useEffect(() => {
     setMode(radio?.firmware?.mode ?? radio?.modes[0]);
@@ -58,6 +62,9 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
   const ieeeError = ieee && !IEEE.test(ieee) ? t('radio.ieeeInvalid') : undefined;
   const chosen = list?.find((f) => f.version === version);
   const running = op?.state === 'running';
+  const was = radio.firmware?.mode;
+  /** The app that holds the radio cannot use the chosen firmware: the hub leaves it stopped. */
+  const kindChange = !!radio.in_use_by && !!was && !!mode && kind(was) !== kind(mode);
   const flash = async () => {
     if (!mode || !version || ieeeError) return;
     setHadApp(radio.in_use_by ?? null);
@@ -81,7 +88,7 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
         ) : (
           <>
             <Button onClick={onClose}>{t('common.cancel')}</Button>
-            <Button variant="primary" icon={Zap} busy={starting} disabled={!version || !!ieeeError} onClick={() => void flash()}>
+            <Button variant={kindChange ? 'danger' : 'primary'} icon={Zap} busy={starting} disabled={!version || !!ieeeError} onClick={() => void flash()}>
               {t('radio.flash')}
             </Button>
           </>
@@ -90,7 +97,11 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
     >
       {op ? (
         <div class={c.form} role="status">
-          {op.state === 'succeeded' ? (
+          {op.state === 'succeeded' && op.step === 'left_stopped' ? (
+            <Banner tone="warn" title={t('radio.flashDone')}>
+              {t('radio.flashDoneStopped', { app: appTitle(hadApp ?? '') })}
+            </Banner>
+          ) : op.state === 'succeeded' ? (
             <Banner tone="ok" icon={CircleCheck} title={t('radio.flashDone')}>
               {hadApp ? t('radio.flashDoneText') : t('radio.flashDoneFree')}
             </Banner>
@@ -105,6 +116,7 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
               </p>
               <ProgressBar value={op.progress} label={t('radio.flashing', { version: version ?? '' })} />
               {operationStep(op) && <p class={c.note}>{operationStep(op)}</p>}
+              {finishing && <p class={c.note}>{t('radio.stillFinishing')}</p>}
               <Banner tone="warn">{t('radio.dontUnplug')}</Banner>
             </>
           )}
@@ -146,9 +158,15 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
           {zigbee && advanced.value && (
             <TextField label={t('radio.ieee')} hint={t('radio.ieeeHint')} mono value={ieee} onValue={setIeee} maxLength={16} error={ieeeError} placeholder="00124B0012345678" />
           )}
-          <Banner tone="warn" icon={TriangleExclamationPoint} title={t('radio.warnTitle')}>
-            {radio.in_use_by ? t('radio.warnInUse', { app: appTitle(radio.in_use_by) }) : t('radio.warnFree')}
-          </Banner>
+          {kindChange && was && mode && radio.in_use_by ? (
+            <Banner tone="danger" icon={TriangleExclamationPoint} title={t('radio.warnKindTitle', { app: appTitle(radio.in_use_by) })}>
+              {t('radio.warnKind', { app: appTitle(radio.in_use_by), old: t(`radio.protocol.${kind(was)}`), new: t(`radio.protocol.${kind(mode)}`) })}
+            </Banner>
+          ) : (
+            <Banner tone="warn" icon={TriangleExclamationPoint} title={t('radio.warnTitle')}>
+              {!radio.in_use_by ? t('radio.warnFree') : was ? t('radio.warnInUse', { app: appTitle(radio.in_use_by) }) : t('radio.warnInUseUnknown', { app: appTitle(radio.in_use_by) })}
+            </Banner>
+          )}
         </>
       )}
     </Dialog>
@@ -164,40 +182,45 @@ export default function Radios() {
         <Loading lines={6} />
       ) : (
         <div class={c.grid}>
-          {r.radios.map((radio) => {
-            const op = latestOperation(['radio_flash'], String(radio.index));
-            const busy = op?.state === 'running';
-            return (
-              <Card
-                key={radio.index}
-                title={radio.chip}
-                icon={RadioIcon}
-                action={radio.in_use_by ? <Dot tone="ok" label={t('radio.usedBy', { app: appTitle(radio.in_use_by) })} /> : <Dot tone="neutral" label={t('radio.free')} />}
-                footer={
-                  <Button variant="primary" icon={Zap} disabled={busy} onClick={() => setFlashing(radio)}>
-                    {t('radio.update')}
-                  </Button>
-                }
-              >
-                <Facts
-                  items={[
-                    [t('radio.slot'), String(radio.index)],
-                    [t('radio.protocols'), radio.protocols.map((p) => t(`radio.protocol.${p}`)).join(', ')],
-                    [t('radio.currentMode'), radio.firmware?.mode ? t(`radio.mode.${radio.firmware.mode}`) : t('radio.unknownFirmware')],
-                    [t('radio.version'), radio.firmware?.version && <span class="num">{radio.firmware.version}</span>],
-                    [t('radio.ieee'), advanced.value && radio.firmware?.ieee && <span class="mono">{radio.firmware.ieee}</span>],
-                    [t('radio.port'), advanced.value && <span class="mono">{radio.port}</span>],
-                    [t('radio.vendor'), advanced.value && <span class={c.inline}><Cpu size={14} aria-hidden="true" />{radio.vendor === 'ti' ? 'Texas Instruments' : 'Silicon Labs'}</span>],
-                    [t('radio.key'), advanced.value && <span class="mono">{radio.key}</span>],
-                  ]}
-                />
-                {busy && op && <ProgressBar value={op.progress} label={t('radio.flashing', { version: '' })} />}
-              </Card>
-            );
-          })}
+          {r.radios.map((radio) => (
+            <RadioCard key={radio.index} radio={radio} onFlash={() => setFlashing(radio)} />
+          ))}
         </div>
       )}
       <FlashDialog radio={flashing} onClose={() => setFlashing(null)} />
     </Page>
+  );
+}
+
+function RadioCard({ radio, onFlash }: { radio: Radio; onFlash: () => void }) {
+  const op = latestOperation(['radio_flash'], String(radio.index));
+  const busy = op?.state === 'running';
+  const finishing = useStillFinishing(op);
+  return (
+    <Card
+      title={radio.chip}
+      icon={RadioIcon}
+      action={radio.in_use_by ? <Dot tone="ok" label={t('radio.usedBy', { app: appTitle(radio.in_use_by) })} /> : <Dot tone="neutral" label={t('radio.free')} />}
+      footer={
+        <Button variant="primary" icon={Zap} disabled={busy} onClick={onFlash}>
+          {t('radio.update')}
+        </Button>
+      }
+    >
+      <Facts
+        items={[
+          [t('radio.slot'), String(radio.index)],
+          [t('radio.protocols'), radio.protocols.map((p) => t(`radio.protocol.${p}`)).join(', ')],
+          [t('radio.currentMode'), radio.firmware?.mode ? t(`radio.mode.${radio.firmware.mode}`) : t('radio.unknownFirmware')],
+          [t('radio.version'), radio.firmware?.version && <span class="num">{radio.firmware.version}</span>],
+          [t('radio.ieee'), advanced.value && radio.firmware?.ieee && <span class="mono">{radio.firmware.ieee}</span>],
+          [t('radio.port'), advanced.value && <span class="mono">{radio.port}</span>],
+          [t('radio.vendor'), advanced.value && <span class={c.inline}><Cpu size={14} aria-hidden="true" />{radio.vendor === 'ti' ? 'Texas Instruments' : 'Silicon Labs'}</span>],
+          [t('radio.key'), advanced.value && <span class="mono">{radio.key}</span>],
+        ]}
+      />
+      {busy && op && <ProgressBar value={op.progress} label={t('radio.flashing', { version: '' })} />}
+      {finishing && <p class={c.note}>{t('radio.stillFinishing')}</p>}
+    </Card>
   );
 }

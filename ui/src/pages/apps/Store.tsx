@@ -11,6 +11,7 @@ import { appWebUrl } from '../../state/apps';
 import { confirm } from '../../state/confirm';
 import { latestOperation, startOperation } from '../../state/operations';
 import { advanced } from '../../state/prefs';
+import { clearSelfUpdate, noteSelfUpdate, updatesSelf } from '../../state/selfupdate';
 import { live, useLive } from '../../state/store';
 import { hubTime, useNow } from '../../state/system';
 import { Button, LinkButton } from '../../kit/Button';
@@ -34,8 +35,15 @@ export function install(name: string) {
   return startOperation(() => api.post('/apps/{name}/{action}', { path: { name, action: 'install' } }));
 }
 
-export function upgrade(name: string) {
-  return startOperation(() => api.post('/apps/{name}/{action}', { path: { name, action: 'upgrade' } }));
+export async function upgrade(name: string) {
+  const self = updatesSelf(name);
+  if (self) noteSelfUpdate();
+  const op = await startOperation(() => api.post('/apps/{name}/{action}', { path: { name, action: 'upgrade' } }));
+  if (self) {
+    if (op) noteSelfUpdate(op);
+    else clearSelfUpdate();
+  }
+  return op;
 }
 
 function AppTile({ a }: { a: AppSummary }) {
@@ -62,6 +70,7 @@ function AppTile({ a }: { a: AppSummary }) {
             <span class={s.tileMeta}>
               {a.installed && a.is_service ? <ServiceStatus state={a.state} size="sm" /> : <span class="num">{a.installed_version ?? a.latest_version}</span>}
               {a.update_available && <span class={`${c.tag} ${c.tagAccent}`}>{t('apps.updateTag', { version: a.latest_version })}</span>}
+              {a.installed && a.section === 'community' && <span class={c.tag}>{t('apps.community')}</span>}
             </span>
             <span class={s.tileActions}>
               {!a.installed &&
@@ -119,7 +128,13 @@ export default function Store() {
 
   const upgradeAll = async () => {
     if (!(await confirm({ title: t('apps.upgradeAllTitle'), body: t('apps.upgradeAllBody', { count: updateCount }), confirm: t('apps.upgradeAll') }))) return;
-    await startOperation(() => api.post('/apps/upgrade'));
+    const self = updatesSelf();
+    if (self) noteSelfUpdate();
+    const op = await startOperation(() => api.post('/apps/upgrade'));
+    if (self) {
+      if (op) noteSelfUpdate(op);
+      else clearSelfUpdate();
+    }
   };
 
   return (

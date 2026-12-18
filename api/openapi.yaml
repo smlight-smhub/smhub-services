@@ -17,6 +17,7 @@ info:
       durations are seconds, temperatures are degrees Celsius, frequencies MHz,
       currency amounts carry their ISO 4217 code. Formatting is the UI's job.
     - Secrets are write-only: a `GET` reports `*_set: true`, never the value.
+      The hotspot's password is the one exception (D61).
     - Commands that take time answer `202` with an `Operation`; its progress
       arrives on the event connection and from `GET /operations/{id}`.
     - A path segment only carries identifiers the hub makes (package and service
@@ -40,8 +41,8 @@ info:
 
     Other programs (Home Assistant, scripts) sign in with an API token (`POST
     /tokens`), sent as `Authorization: Bearer <token>`. A token acts as the account
-    that made it, but cannot manage sign-in, accounts or tokens, or open the
-    terminal.
+    that made it, but cannot manage sign-in, accounts or tokens, open the
+    terminal, or restore a backup.
 
     Byte streams: `/ws/v2/terminal` (binary frames both ways; a text frame
     `{"type":"resize","cols":80,"rows":24}` resizes) and `/ws/v2/logs/{name}`
@@ -102,6 +103,13 @@ paths:
     post:
       tags: [system]
       summary: Reboot the hub
+      description: >
+        Refused with 409 (code busy) while an OS update, a radio flash or a
+        backup or factory restore runs, as the restart would leave it
+        unfinished; with force=true the hub restarts anyway. The hub's own
+        button does not ask.
+      parameters:
+        - { $ref: "#/components/parameters/PowerForce" }
       responses:
         "202": { description: Rebooting }
         default: { $ref: "#/components/responses/Error" }
@@ -110,6 +118,9 @@ paths:
     post:
       tags: [system]
       summary: Power the hub off
+      description: As /system/reboot, the same 409 and force.
+      parameters:
+        - { $ref: "#/components/parameters/PowerForce" }
       responses:
         "202": { description: Shutting down }
         default: { $ref: "#/components/responses/Error" }
@@ -302,6 +313,26 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Metrics" }
         default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [system]
+      summary: Turn the live details (traffic, programs) on or off for the whole hub
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [live_details]
+              properties:
+                live_details: { type: boolean }
+      responses:
+        "200":
+          description: The metrics with the new setting
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Metrics" }
+        default: { $ref: "#/components/responses/Error" }
 
   /services:
     get:
@@ -454,6 +485,10 @@ paths:
     post:
       tags: [apps]
       summary: Install, remove, upgrade (202 with an operation); start, stop, restart, reset (200)
+      description: >
+        reset erases the app's settings and its data folders (`data_dirs`) and
+        runs its setup script again. Only for apps whose `can_reset` is true;
+        any other app answers 403 and nothing is stopped or deleted.
       responses:
         "200":
           description: Done
@@ -593,16 +628,27 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     patch:
       tags: [network]
-      summary: Switch the Wi-Fi radio on or off
+      summary: Switch the Wi-Fi radio on or off; switch the hotspot on or off, or change its name or password
+      description: |
+        The whole change is checked before anything is applied. The hotspot (D61)
+        answers `not_supported` on a hub whose `System.features.hotspot` is false
+        (switching it off is always accepted), `invalid_value` for a bad name or
+        password (field `ssid` or `password`), `hotspot_over_wifi` when switching it
+        on would end the Wi-Fi connection the request came through (the address the
+        browser asked for is the Wi-Fi's, or the browser is in the Wi-Fi's network
+        and in no other of the hub's), and `hotspot_failed`, with NetworkManager's
+        message, when it does not come up: one switched on by this request then
+        stays off, one that was on stays on. The answer comes when the hotspot is
+        up or down, which takes up to 60 s.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [enabled]
               properties:
-                enabled: { type: boolean }
+                enabled: { type: boolean, description: The Wi-Fi radio }
+                hotspot: { $ref: "#/components/schemas/HotspotPatch" }
       responses:
         "200":
           description: Wi-Fi
@@ -623,6 +669,10 @@ paths:
     post:
       tags: [network]
       summary: Connect to a network, saving it
+      description: >
+        A hotspot that is on is switched off first (the Wi-Fi has one radio); when
+        the join fails it is switched on again. The name `smhub-hotspot` is refused:
+        it belongs to the hotspot's connection.
       requestBody:
         required: true
         content:
@@ -785,6 +835,14 @@ paths:
     post:
       tags: [settings]
       summary: Flash firmware; the app using the radio is stopped and started again
+      description: >
+        The app that holds the radio's port is stopped while the firmware is
+        written and started again afterwards. When the flash succeeds and the
+        new firmware is of another kind (Zigbee, Thread, Z-Wave; coordinator
+        and router are both Zigbee) than the radio's saved mode, the app
+        cannot use the radio: it stays stopped, its autostart setting is not
+        changed, and the operation ends with step left_stopped. An unknown
+        saved mode counts as the same kind.
       requestBody:
         required: true
         content:
@@ -915,6 +973,12 @@ paths:
     patch:
       tags: [settings]
       summary: Change the broker settings and restart it
+      description: >
+        Changes only what the page shows: the first listener, the first allow_anonymous, the
+        first bridge, and password_file only when password sign-in is turned on and the file has
+        none. Every other line, further listeners and bridges included, stays as it is. The
+        file is replaced atomically; when the broker does not run with it, the old file is put
+        back, the broker started again and the answer is the error mqtt_not_started.
       requestBody:
         required: true
         content:
@@ -1008,6 +1072,12 @@ paths:
     patch:
       tags: [settings]
       summary: Change SSH access and restart the SSH server
+      description: >
+        Refused (422, field password_auth) when the device user would have no way to sign in:
+        both ways off, or password sign-in off without a usable key. Keys with the options
+        cert-authority or expiry-time do not count. Root's keys are not managed here; root_login
+        key_only is refused (field root_login) while key sign-in is off. sshd_config is replaced atomically; when sshd does not restart,
+        the old file is put back, sshd restarted again and the error returned.
       requestBody:
         required: true
         content:
@@ -1025,6 +1095,11 @@ paths:
     post:
       tags: [settings]
       summary: Add a public key for the device user
+      description: >
+        One line: a key type (ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256/384/521,
+        sk-ssh-ed25519@openssh.com, sk-ecdsa-sha2-nistp256@openssh.com), the key, an optional
+        comment, separated by spaces or tabs. No options before the type, no certificates; the
+        key must be well formed for its type (400, field key). The same key twice is a 409.
       requestBody:
         required: true
         content:
@@ -1046,7 +1121,8 @@ paths:
       summary: Remove a public key
       description: >
         The fingerprint ("SHA256:" and base64, which uses "/" and "+") is a query parameter, so it
-        reaches the hub intact.
+        reaches the hub intact. Refused (422, field fingerprint) when password sign-in is off and
+        no usable key would remain; lines that are not keys stay in the file untouched.
       parameters:
         - { name: fingerprint, in: query, required: true, schema: { type: string, minLength: 1 } }
       responses:
@@ -1055,6 +1131,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Ssh" }
+        "422":
+          description: The last usable key while password sign-in is off (field fingerprint)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         default: { $ref: "#/components/responses/Error" }
 
   /settings/serial-bridge:
@@ -1071,6 +1152,10 @@ paths:
     patch:
       tags: [settings]
       summary: Change the shared ports
+      description: >
+        A device (by its path or the device a link leads to) and a TCP port may each be used by
+        one port only; otherwise the change is refused (422) with the field
+        ports.<index>.device or ports.<index>.tcp_port of the second use.
       requestBody:
         required: true
         content:
@@ -1172,6 +1257,14 @@ paths:
     post:
       tags: [maintenance]
       summary: Restore an uploaded backup. With dry_run only its contents are reported.
+      description: >
+        The archive is checked first (both with and without dry_run): every member
+        must lie in a folder its metadata names and be a file, a folder or a link;
+        a hard link must stay inside the restored folders. Otherwise the answer is
+        an error and nothing changes. Only the home folder (merged), installed
+        apps' data folders, the extra folders saved in the backup settings and
+        new data folders of apps not installed here are written (D60); the others
+        are listed in `skipped`. API tokens cannot restore.
       requestBody:
         required: true
         content:
@@ -1223,8 +1316,25 @@ paths:
   /backups/factory/restore:
     post:
       tags: [maintenance]
-      summary: Restore the factory backup
+      summary: Restore the factory backup. With dry_run only its contents are reported.
+      description: >
+        Checked and restored as an uploaded backup is (D60); with dry_run the answer
+        lists what it holds and the folders that would be left untouched (`skipped`),
+        and nothing changes. Without a body it restores. API tokens cannot restore.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dry_run: { type: boolean, default: false }
       responses:
+        "200":
+          description: Contents (dry run)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupInfo" }
         "202": { $ref: "#/components/responses/Operation" }
         default: { $ref: "#/components/responses/Error" }
 
@@ -1825,6 +1935,12 @@ components:
       in: path
       required: true
       schema: { type: integer, minimum: 1, maximum: 3 }
+    PowerForce:
+      name: force
+      in: query
+      required: false
+      description: Restart or power off even while an operation that this would leave unfinished runs.
+      schema: { type: boolean, default: false }
 
   responses:
     Error:
@@ -1854,7 +1970,8 @@ components:
                 invalid_value, conflict, busy, unavailable, auth_failed,
                 rate_limited, too_large, not_supported, internal; for Wi-Fi joins
                 also wifi_not_found (field ssid) and wifi_wrong_password (field
-                password).
+                password); for the hotspot also hotspot_over_wifi and
+                hotspot_failed; for the MQTT broker's settings also mqtt_not_started.
             message: { type: string, description: English detail for logs and experts }
             field: { type: [string, "null"], description: The input field at fault }
 
@@ -1864,7 +1981,7 @@ components:
 
     System:
       type: object
-      required: [model, product, family, hostname, os_version, core_version, uptime_s, time, timezone, auth, setup_needed, features, radios]
+      required: [model, product, family, hostname, os_version, core_version, uptime_s, time, timezone, auth, setup_needed, features, radios, boot]
       properties:
         model: { type: string, description: "Model string from the EEPROM, lower case, e.g. essential, nanomr3" }
         product: { type: string, description: "Display name, e.g. SMHUB Essential" }
@@ -1872,7 +1989,7 @@ components:
         hardware_revision: { type: [string, "null"] }
         device_id: { type: [string, "null"], description: UUID from the EEPROM }
         hostname: { type: string }
-        os_version: { type: string }
+        os_version: { type: [string, "null"], description: "VERSION_ID from /etc/os-release; null when the OS does not say" }
         core_version: { type: string, description: Version of smhubd }
         ui_version:
           type: [string, "null"]
@@ -1897,13 +2014,20 @@ components:
         features:
           type: object
           description: What this hub has. Pages for missing features are hidden.
-          required: [wifi, bluetooth, lte, zwave, poe, ups, ambient_light, buzzer, ir, esphome, sdcard, sd_slot, usb_role]
+          required: [wifi, hotspot, bluetooth, lte, zwave, poe, ups, module_slots, ambient_light, buzzer, ir, esphome, sdcard, sd_slot, usb_role]
           properties:
             wifi: { type: boolean }
+            hotspot:
+              type: boolean
+              description: >
+                The Wi-Fi can run a hotspot (D61): NetworkManager lists wlan0, its driver
+                can be an access point, wpa_supplicant was built with access-point mode
+                (its D-Bus capabilities include "ap") and dnsmasq is installed.
             bluetooth: { type: boolean }
             lte: { type: boolean, description: A 4G module is fitted }
             zwave: { type: boolean, description: A Z-Wave module is fitted }
-            poe: { type: boolean }
+            poe: { type: boolean, description: A PoE module is fitted }
+            module_slots: { type: boolean, description: "The board takes add-on modules (4G, Z-Wave, PoE) and the hub detects them" }
             ups: { type: boolean, description: "The owner marked a UPS board as connected to J10 (PATCH /ups); nothing on the board is read" }
             ambient_light: { type: boolean }
             buzzer: { type: boolean }
@@ -1915,6 +2039,30 @@ components:
         radios:
           type: array
           items: { $ref: "#/components/schemas/RadioSlot" }
+        boot: { $ref: "#/components/schemas/Boot" }
+
+    Boot:
+      type: object
+      description: >
+        This boot and the ones before it, from the boot record (one row per boot,
+        the last 100). A restart of the daemon alone, such as a package update,
+        is not a boot.
+      required: [ready_s, os_ready_s, uptime_longest_s, restarts_30d, unexpected_30d, last_unexpected_at]
+      properties:
+        ready_s:
+          type: [number, "null"]
+          description: Seconds from the kernel's start until the daemon answered; null when the daemon did not start with this boot (it started more than 15 minutes later, or 2.0.x ran before it)
+        os_ready_s:
+          type: [number, "null"]
+          description: Seconds from the kernel's start until the OS's api-ready service started (the light ring shows ready); null until then, on an OS without that service, and when the daemon did not start with this boot
+        uptime_longest_s: { type: number, description: "The longest run among the kept boots, the current one included" }
+        restarts_30d: { type: integer, description: Boots in the last 30 days that followed an earlier recorded boot, this one included }
+        unexpected_30d: { type: integer, description: "Of those, the ones whose previous boot ended without a restart or power-off of the OS (power cut, crash, watchdog)" }
+        last_unexpected_at:
+          oneOf:
+            - { $ref: "#/components/schemas/Timestamp" }
+            - { type: "null" }
+          description: When the hub came back from the latest unexpected end in the last 30 days
 
     RadioSlot:
       type: object
@@ -1945,13 +2093,18 @@ components:
 
     User:
       type: object
-      required: [id, username, admin]
+      required: [id, username, admin, active]
       properties:
         id: { type: string }
         username: { type: string }
         admin:
           type: boolean
           description: Stored with the account; every account has the same rights (decision D41)
+        active:
+          type: boolean
+          description: >-
+            false for an account 1.x disabled: it cannot sign in and does not count as the last
+            account. Turning sign-in on with its name makes it active again (decision D41).
 
     Preferences:
       type: object
@@ -1995,7 +2148,7 @@ components:
 
     Metrics:
       type: object
-      required: [cpu_percent, load, memory, swap, uptime_s, storage]
+      required: [cpu_percent, load, memory, swap, uptime_s, storage, live_details, traffic, programs]
       properties:
         cpu_percent: { type: number }
         load: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
@@ -2012,6 +2165,40 @@ components:
                 properties:
                   id: { type: string, enum: [user, sdcard] }
                   path: { type: string }
+        live_details: { type: boolean, description: "Whether the hub reads `traffic` and `programs`; both are empty when not. Off unless turned on" }
+        traffic:
+          type: array
+          maxItems: 16
+          description: Bytes received and sent per interface (not `lo`), in the order of `/proc/net/dev`
+          items: { $ref: "#/components/schemas/Traffic" }
+        programs:
+          type: array
+          description: Memory and CPU per OpenRC service, the largest memory first, at most 32; read at most every 10 s
+          maxItems: 32
+          items: { $ref: "#/components/schemas/Program" }
+
+    Traffic:
+      type: object
+      required: [name, rx_bytes, tx_bytes, rx_rate, tx_rate]
+      properties:
+        name: { type: string }
+        rx_bytes: { type: integer, description: Received since the interface came up, as the kernel counts }
+        tx_bytes: { type: integer, description: Sent since the interface came up, as the kernel counts }
+        rx_rate: { type: [number, "null"], description: "Bytes per second since the previous reading; null on the first reading, for a new interface, after a counter reset, or when the previous reading is older than 10 s" }
+        tx_rate: { type: [number, "null"], description: Bytes per second, as rx_rate }
+
+    Program:
+      type: object
+      required: [service, memory, cpu_percent, processes]
+      properties:
+        service: { type: string, description: OpenRC service name }
+        memory:
+          type: integer
+          description: Resident memory of the service's processes in bytes; shared pages count in each program
+        cpu_percent:
+          type: [number, "null"]
+          description: Share of the processor since the previous reading (10 s or more earlier, at most 60 s), on the base of cpu_percent; null on the first reading or for processes not seen at the previous one
+        processes: { type: integer, description: The service's root processes and their descendants }
 
     Usage:
       type: object
@@ -2072,14 +2259,22 @@ components:
             Current step, a translation key. app_install, app_upgrade, apps_upgrade:
             installing. app_remove: removing. apps_refresh: updating_lists.
             radio_flash: downloading, stopping, preparing, flashing, writing,
-            starting. os_update: preparing, downloading, verifying, writing,
+            starting; a succeeded radio_flash ends with left_stopped when the
+            app that used the radio stays stopped (POST /radios/{index}/flash).
+            os_update: preparing, downloading, verifying, writing,
             installing. backup_restore and factory_restore: verifying, stopping,
             restoring, starting.
-          enum: [null, installing, removing, updating_lists, downloading, stopping, preparing, flashing, writing, starting, verifying, restoring]
+          enum: [null, installing, removing, updating_lists, downloading, stopping, preparing, flashing, writing, starting, left_stopped, verifying, restoring]
         started_at: { $ref: "#/components/schemas/Timestamp" }
         finished_at: { oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }] }
         error: { type: [string, "null"] }
         reboot_needed: { type: boolean }
+        skipped:
+          type: array
+          description: >
+            backup_restore and factory_restore: the folders the backup names that
+            the restore leaves untouched (D60). Left out when there are none.
+          items: { $ref: "#/components/schemas/SkippedFolder" }
 
     Apps:
       type: object
@@ -2094,7 +2289,7 @@ components:
 
     AppSummary:
       type: object
-      required: [name, description, section, installed, latest_version, update_available, is_service, autostart, sidebar, compatible, system]
+      required: [name, description, section, installed, latest_version, update_available, is_service, service, autostart, sidebar, compatible, system]
       properties:
         name: { type: string }
         description: { type: [string, "null"] }
@@ -2105,14 +2300,15 @@ components:
         update_available: { type: boolean }
         state: { oneOf: [{ $ref: "#/components/schemas/ServiceState" }, { type: "null" }] }
         is_service: { type: boolean }
+        service: { type: [string, "null"], description: The app's OpenRC service; null when the app is not a service }
         autostart: { type: boolean }
         sidebar: { type: boolean }
         web: { oneOf: [{ $ref: "#/components/schemas/AppWeb" }, { type: "null" }] }
         icon: { type: [string, "null"], description: URL of the app's icon }
-        homepage: { type: [string, "null"] }
+        homepage: { type: [string, "null"], description: "The feed's Homepage, only when it is an http: or https: address" }
         size: { type: [integer, "null"] }
         required_os: { type: [string, "null"] }
-        compatible: { type: boolean, description: The running OS meets required_os }
+        compatible: { type: boolean, description: "The running OS meets required_os; true when the OS does not say its version" }
         system: { type: boolean, description: Part of the hub itself; cannot be removed from the UI }
 
     AppWeb:
@@ -2126,7 +2322,7 @@ components:
       allOf:
         - { $ref: "#/components/schemas/AppSummary" }
         - type: object
-          required: [settings, secrets_set, form, data_dirs, watchdog, can_reset, has_changelog, extras]
+          required: [settings, secrets_set, form, data_dirs, watchdog, can_reset, has_changelog, extras, listening]
           properties:
             settings: { $ref: "#/components/schemas/AppSettingValues" }
             secrets_set:
@@ -2139,9 +2335,15 @@ components:
               items: { $ref: "#/components/schemas/FormField" }
             data_dirs: { type: array, items: { type: string } }
             watchdog: { type: [boolean, "null"], description: "null: the app has no watchdog" }
-            can_reset: { type: boolean }
+            can_reset: { type: boolean, description: "The package asks for a reset (system.config_reset in its schema) and is not part of the hub" }
             has_changelog: { type: boolean }
             log: { type: [string, "null"], description: "Name for /logs/{name}" }
+            listening:
+              type: [boolean, "null"]
+              description: >-
+                Whether the app's web port accepts a connection on the hub (one
+                attempt of at most 300 ms when this is read); null when the app
+                has no web page or is not running
             extras:
               type: array
               description: Extra panels the UI shows for this app
@@ -2168,8 +2370,12 @@ components:
               label: { type: string }
         min: { type: number }
         max: { type: number }
-        pattern: { type: string }
-        required: { type: boolean }
+        pattern: { type: string, description: "A regular expression the value should match; a hint the UI checks, not the daemon" }
+        pattern_message: { type: string, description: The package's text for a value that does not match `pattern` }
+        max_length: { type: integer, description: "At most this many characters (the package's maxLength); the daemon refuses longer text" }
+        placeholder: { type: string, description: An example the empty field shows }
+        hidden_by: { type: string, description: "The package's hiddenBy: the field is shown only while this boolean setting is on" }
+        required: { type: boolean, description: "A value is needed. An optional number may be sent as null: the stored value is removed and the default applies" }
         advanced: { type: boolean }
         read_only:
           type: boolean
@@ -2224,6 +2430,7 @@ components:
         gateway: { type: [string, "null"] }
         dns: { type: array, items: { type: string } }
         speed_mbps: { type: [integer, "null"] }
+        duplex: { type: [string, "null"], enum: [full, half, null], description: Ethernet only }
 
     IpSettings:
       type: object
@@ -2239,7 +2446,10 @@ components:
 
     Wifi:
       type: object
-      required: [available, enabled, state, current, saved, networks]
+      required: [available, enabled, state, current, saved, networks, hotspot]
+      description: >
+        While the hotspot runs, the Wi-Fi is not connected to a network: `state` is
+        `disconnected`, `current` is null and `networks` is empty.
       properties:
         available: { type: boolean }
         enabled: { type: boolean }
@@ -2277,6 +2487,36 @@ components:
               saved: { type: boolean }
               in_use: { type: boolean }
         scanned_at: { oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }] }
+        hotspot: { $ref: "#/components/schemas/Hotspot" }
+
+    Hotspot:
+      type: object
+      description: >
+        The hub's own Wi-Fi network for phones and laptops (D61), NetworkManager's
+        access-point connection `smhub-hotspot` on the 2.4 GHz band with WPA2. Off by
+        default. The Wi-Fi has one radio: while the hotspot runs, the hub is not
+        connected to a Wi-Fi network. Joining a network (`POST /wifi/connect`)
+        switches the hotspot off.
+      required: [enabled, active, ssid, password, address]
+      properties:
+        enabled: { type: boolean, description: Switched on; it comes back after a restart }
+        active: { type: boolean, description: It runs now }
+        ssid: { type: string, description: "Its network name; until one is chosen SMHUB- and the last four characters of the device id, e.g. SMHUB-12CD" }
+        password:
+          type: [string, "null"]
+          description: >
+            Its WPA2 password, shown because it is there to be given to phones
+            (unlike other secrets). Null until the hotspot is first switched on or
+            given a password; the hub then makes one of 12 random characters in
+            groups of four, e.g. k7mq-3xtd-p9wa.
+        address: { type: [string, "null"], description: "While it runs, the hub's address for devices on the hotspot (usually 10.42.0.1); its web page is http://<address>/" }
+
+    HotspotPatch:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        ssid: { type: string, minLength: 1, maxLength: 32, description: "1 to 32 bytes, no control characters, no space at either end" }
+        password: { type: string, minLength: 8, maxLength: 63, description: "8 to 63 printable ASCII characters, no space at either end" }
 
     WifiConnect:
       type: object
@@ -2391,9 +2631,9 @@ components:
       properties:
         os:
           type: object
-          required: [current, channel, releases, update_available]
+          required: [current, channel, releases, update_available, restart_pending]
           properties:
-            current: { type: string }
+            current: { type: [string, "null"], description: "The running OS version; null when the OS does not say, and then no release is newer" }
             channel: { $ref: "#/components/schemas/Channel" }
             releases:
               type: array
@@ -2405,8 +2645,18 @@ components:
                   version: { type: string }
                   channel: { $ref: "#/components/schemas/Channel" }
                   changelog: { type: [string, "null"], description: Markdown }
-                  newer: { type: boolean }
-            update_available: { type: boolean }
+                  newer:
+                    type: boolean
+                    description: >
+                      Newer than the running OS and, while restart_pending is
+                      set, newer than that version too.
+            update_available: { type: boolean, description: "A release is newer (see newer)" }
+            restart_pending:
+              type: [string, "null"]
+              description: >
+                The OS version an update installed, which runs after the next
+                restart of the hub; null when none waits. Kept in /run, so a
+                restart of the daemon keeps it and a restart of the hub clears it.
             checked_at: { oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }] }
             error: { type: [string, "null"] }
         apps:
@@ -2468,6 +2718,7 @@ components:
         mode: { type: string, enum: [device, host] }
         pending_mode: { type: [string, "null"], description: Mode that applies after a restart }
         devices:
+          description: Devices plugged in (lsusb); the USB controllers' own root hubs are left out
           type: array
           items:
             type: object
@@ -2482,7 +2733,7 @@ components:
       required: [password_auth, root_login, pubkey_auth, keys, state]
       properties:
         password_auth: { type: boolean }
-        root_login: { type: boolean }
+        root_login: { $ref: "#/components/schemas/RootLogin" }
         pubkey_auth: { type: boolean }
         state: { $ref: "#/components/schemas/ServiceState" }
         keys:
@@ -2495,11 +2746,23 @@ components:
               type: { type: string }
               comment: { type: [string, "null"] }
 
+    RootLogin:
+      type: string
+      enum: [on, key_only, off]
+      description: >
+        Whether root may sign in over SSH (PermitRootLogin): on (yes), key_only
+        (prohibit-password; also how without-password, forced-commands-only and a file without
+        the directive read) or off (no). A state the file already gives is not written again.
+
     SshPatch:
       type: object
       properties:
         password_auth: { type: boolean }
-        root_login: { type: boolean }
+        root_login:
+          description: One of the three states; true and false (on, off) are also taken.
+          oneOf:
+            - { $ref: "#/components/schemas/RootLogin" }
+            - { type: boolean }
         pubkey_auth: { type: boolean }
 
     SerialBridge:
@@ -2577,13 +2840,32 @@ components:
 
     BackupInfo:
       type: object
-      required: [created, apps, data_dirs]
+      required: [created, apps, data_dirs, skipped]
       properties:
         created: { oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }] }
         device_id: { type: [string, "null"] }
         same_device: { type: [boolean, "null"] }
         apps: { type: array, items: { type: string } }
         data_dirs: { type: array, items: { type: string } }
+        skipped:
+          type: array
+          description: The folders the backup names that a restore leaves untouched (D60).
+          items: { $ref: "#/components/schemas/SkippedFolder" }
+
+    SkippedFolder:
+      type: object
+      required: [path, reason]
+      properties:
+        path: { type: string, description: The folder, normalised }
+        reason:
+          type: string
+          enum: [system, no_app, not_a_folder]
+          description: >
+            system: it belongs to the system (not the home folder, an installed
+            app's data folder or an extra folder saved in this hub's backup
+            settings). no_app: it looks like an app's data folder but exists here
+            and belongs to no installed app. not_a_folder: it is not a real folder
+            at that path on this hub (a link, or a file).
 
     FactoryBackup:
       type: object

@@ -268,6 +268,46 @@
   cursor: not-allowed;
 }
 
+/* The switch of a pill in a toolbar */
+.switchSm {
+  inline-size: 34px;
+  block-size: 20px;
+}
+
+.switchSm::before {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+.switchSm:checked::before {
+  transform: translateX(14px);
+}
+
+:global([dir='rtl']) .switchSm:checked::before {
+  transform: translateX(-14px);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-block-size: 32px;
+  padding-inline: var(--s-3) 6px;
+  border-radius: var(--r-full);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--t-med) var(--ease),
+    color var(--t-med) var(--ease);
+}
+
+.pillOn {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
 .busy::before {
   animation: pulse 1s var(--ease) infinite;
 }

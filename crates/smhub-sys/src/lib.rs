@@ -17,6 +17,7 @@ pub mod mqtt;
 pub mod network;
 pub mod packages;
 pub mod periph;
+pub mod programs;
 pub mod radios;
 pub mod rtos;
 pub mod ser2net;
@@ -26,6 +27,7 @@ pub mod stunnel;
 pub mod system;
 pub mod tailscale;
 pub mod terminal;
+pub mod traffic;
 pub mod tz;
 pub mod updates;
 pub mod usb;
@@ -48,6 +50,10 @@ pub struct Sys {
     eeprom: Option<Eeprom>,
     model: ModelInfo,
     metrics_prev: Mutex<Option<metrics::CpuSample>>,
+    traffic_prev: Mutex<Option<traffic::Reading>>,
+    programs_prev: Mutex<Option<programs::Prev>>,
+    /// Whether `metrics()` also reads the traffic and the programs (the "Live details" setting).
+    live_details: std::sync::atomic::AtomicBool,
     services_cache: Mutex<Option<(std::time::Instant, services::Snapshot)>>,
     updates_cache: Mutex<Option<updates::Cached>>,
 }
@@ -67,6 +73,9 @@ impl Sys {
             eeprom: None,
             model: hardware::lookup(None),
             metrics_prev: Mutex::new(None),
+            traffic_prev: Mutex::new(None),
+            programs_prev: Mutex::new(None),
+            live_details: std::sync::atomic::AtomicBool::new(false),
             services_cache: Mutex::new(None),
             updates_cache: Mutex::new(None),
         };

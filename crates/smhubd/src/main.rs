@@ -261,6 +261,11 @@ async fn run(args: Args) -> Result<(), String> {
     });
     let hub = Hub::new(sys, store, Config { version: VERSION.into(), upload_dir });
     smhub_api::auth::load(&hub).await.map_err(|e| format!("sessions: {e}"))?;
+    if let Err(e) = smhub_api::routes::load_live_details(&hub).await {
+        tracing::warn!("live details setting: {e}");
+    }
+    // a radio flash the last run did not finish: its firmware file and the service it stopped
+    let stopped_by_flash = hub.sys.radio_leftovers();
 
     let tcp = tokio::net::TcpListener::bind(&args.listen).await.map_err(|e| format!("listen {}: {e}", args.listen))?;
     let app = smhub_api::router(Arc::clone(&hub));
@@ -289,9 +294,18 @@ async fn run(args: Args) -> Result<(), String> {
     }
     notify_ready();
     tracing::info!("smhubd {VERSION} ready on {} after {} ms", args.listen, started.elapsed().as_millis());
+    smhub_api::boots::start(&hub, hub.sys.uptime());
 
+    if !stopped_by_flash.is_empty() {
+        let h = Arc::clone(&hub);
+        tokio::spawn(async move { h.sys.radio_restart_services(stopped_by_flash).await });
+    }
     let h = Arc::clone(&hub);
     tokio::spawn(async move {
+        // first, because the apps start right after the daemon
+        if let Err(e) = smhub_api::apps::repair_config_owners(&h).await {
+            tracing::warn!("owners of the apps' settings files: {e}");
+        }
         if let Err(e) = smhub_api::apps::sync(&h, None).await {
             tracing::warn!("app sync: {e}");
         }
@@ -303,7 +317,14 @@ async fn run(args: Args) -> Result<(), String> {
         smhub_api::hw::start(&h).await;
     });
 
-    axum::serve(tcp, app.into_make_service()).with_graceful_shutdown(shutdown_signal()).await.map_err(|e| format!("server: {e}"))?;
+    // a running radio flash may finish first (the server keeps answering meanwhile)
+    let h = Arc::clone(&hub);
+    let stop = async move {
+        shutdown_signal().await;
+        smhub_api::boots::stop(&h).await;
+        h.drain().await;
+    };
+    axum::serve(tcp, app.into_make_service()).with_graceful_shutdown(stop).await.map_err(|e| format!("server: {e}"))?;
     for t in tasks {
         t.abort();
     }

@@ -271,6 +271,17 @@ export function SelectField<V extends string>({
 }
 
 /** A settings row: label and description with a switch at the end. Saves on change. */
+/**
+ * What a click on a switch asks for. The switch itself goes on showing `checked` until the page
+ * changes it: a change that is first asked about, and then cancelled, must not look done.
+ */
+function asked(e: Event, checked: boolean): boolean {
+  const el = e.currentTarget as HTMLInputElement;
+  const want = el.checked;
+  el.checked = checked;
+  return want;
+}
+
 export function Switch({
   label,
   description,
@@ -311,11 +322,22 @@ export function Switch({
           disabled={disabled}
           aria-describedby={described(i, description, error)}
           aria-busy={busy || undefined}
-          onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)}
+          onChange={(e) => onChange(asked(e, checked))}
         />
       </label>
       {error && <FieldError id={i.error} text={error} />}
     </div>
+  );
+}
+
+/** A switch in a pill, for a toolbar: an icon, a short name, the switch. `hint` shows on hover. */
+export function SwitchPill({ icon, label, hint, checked, onChange }: { icon?: ComponentChildren; label: ComponentChildren; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label class={cx(s.pill, checked && s.pillOn)} title={hint}>
+      {icon}
+      <span>{label}</span>
+      <input type="checkbox" role="switch" class={cx(s.switch, s.switchSm)} checked={checked} onChange={(e) => onChange(asked(e, checked))} />
+    </label>
   );
 }
 

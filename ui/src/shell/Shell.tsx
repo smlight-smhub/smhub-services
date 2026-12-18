@@ -46,7 +46,7 @@ function useBadges(): Record<string, number> {
   const updates = live('updates').value;
   const apps = live('apps').value;
   return {
-    updates: (updates?.os.update_available ? 1 : 0) + (updates?.apps.updates ?? 0),
+    updates: (updates?.os.update_available || updates?.os.restart_pending ? 1 : 0) + (updates?.apps.updates ?? 0),
     apps: apps?.updates ?? 0,
   };
 }

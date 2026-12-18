@@ -16,11 +16,11 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
 | [Daemon: language, build, dependencies](#daemon-language-build-and-dependencies) | D11–D15 |
 | [Daemon: runtime and HTTP](#daemon-runtime-and-http) | D16–D19, D52 |
 | [Daemon: data](#daemon-data) | D20–D22 |
-| [Daemon: operating system](#daemon-operating-system) | D23–D27, D49, D50, D53, D58 |
+| [Daemon: operating system](#daemon-operating-system) | D23–D27, D49, D50, D53, D58, D61, D62 |
 | [Daemon: the hub's own hardware](#daemon-the-hubs-own-hardware) | D54, D57 |
-| [Web UI: stack](#web-ui-stack) | D28–D34, D51 |
+| [Web UI: stack](#web-ui-stack) | D28–D34, D51, D59 |
 | [Web UI: product](#web-ui-product) | D35–D39 |
-| [Security](#security) | D40–D43, D55 |
+| [Security](#security) | D40–D43, D55, D60 |
 | [Quality](#quality) | D44–D48 |
 | [Direct dependencies](#direct-dependencies) | the crates and npm packages |
 
@@ -108,7 +108,10 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   `universal-silabs-flasher` and `smlight-cc-flasher`, the same library files
   the 1.x package ships (`packaging/vendor/`). The daemon starts it for one
   flash, reads its progress, and it exits. Before a flash the daemon stops the
-  app that holds the radio's port and starts it again afterwards (D25).
+  app that holds the radio's port and starts it again afterwards (D25),
+  unless the flash succeeded and wrote another kind of firmware (Zigbee,
+  Thread, Z-Wave) than the radio's saved mode: that app cannot use the radio,
+  so it stays stopped, and the flash dialog says so before the user confirms.
 - **Why:** those libraries are proven on these radios, and a mistake can brick a
   radio (1). A helper that runs only during a flash costs nothing at boot or
   idle (2, 3). The helper and the libraries are GPL-3.0 and run as a separate
@@ -148,6 +151,7 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
     seconds, temperatures in degrees Celsius, currency as an amount with its
     code. Formatting is the UI's job (D37).
   - Secrets are write-only: a GET says whether one is set, never its value.
+    The hotspot's password is the one exception (D61).
   - A path segment carries only identifiers the hub makes (package and service
     names, ids, log names). A value from outside, such as a Wi-Fi name, an MQTT
     user name or an SSH key fingerprint, is a query parameter: the hub's nginx
@@ -391,7 +395,8 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   - EEPROM: the kernel driver's file, read-only.
   - Serial ports: one program at a time. Before a radio is flashed, the service
     whose process holds its port (found through `/proc/<pid>/fd`) is stopped,
-    and it is started again afterwards. The modem's AT port is opened only for
+    and it is started again afterwards unless the radio now runs another kind
+    of firmware (D6). The modem's AT port is opened only for
     one short exchange.
   - Peripherals owned by the RTOS core: only through the RTOS.
 - **Why:** these are the stable kernel interfaces the Python libraries already
@@ -446,6 +451,19 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   are recorded as not installed in `apps.installed`. The daemon writes the
   correct value; 1.x, after going back, writes its own value back at its next
   start, so nothing it depends on changes.
+- **Decision:** the apps offered are read only from the lists of the feeds
+  named in opkg's configuration (`src`/`src/gz <name> <url>` lines in
+  `/etc/opkg.conf` and `/etc/opkg/*.conf`); without any configuration (a
+  development root) every list counts. An install or upgrade that opkg
+  reports as done but that left a package's version unchanged fails, naming
+  the package, its version and the one offered. When the installed packages
+  or their versions change outside the UI (`opkg` over SSH), the inotify
+  watch on opkg's folder runs the same step as an install from the UI (the
+  app's database rows and HTTPS port); the step writes nothing that opkg's
+  folder watch sees, and it waits while an OS update or a restore runs.
+- **Why:** opkg keeps a feed's list after the feed is removed (the dev feed
+  after going back to stable), and 1.x offers its versions; opkg then has
+  nothing to install, exits 0, and the UI reported success.
 
 ### D53. The broker's settings are read as Mosquitto applies them
 
@@ -453,10 +471,27 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   image's file has no `listener` line: Mosquitto then listens on the hub only
   and needs no password, and that is shown as such. A save keeps every setting
   the user does not change: "other devices" off writes
-  `listener <port> 127.0.0.1`; a bare `listener <port>` that 1.x writes (it
-  listens everywhere) is shown as "other devices: on" and kept bare. The page values 1.x stores keep their form.
+  `listener <port> 127.0.0.1`; a bare `listener <port>` that 1.x before 1.1.1
+  writes (it listens everywhere) is shown as "other devices: on" and kept
+  bare; 1.1.1 itself writes `<port> 127.0.0.1` or `<port> 0.0.0.0`. The page
+  values 1.x stores keep their form.
   Turning the password requirement on asks first, naming apps such as
-  Zigbee2MQTT.
+  Zigbee2MQTT. 2.x makes no automatic migration of `mosquitto.conf`; 1.1.1's
+  start-up migration leaves 2.x's files unchanged, except that it sets
+  `allow_anonymous true` when the broker listens on the hub only, a password is
+  required and the password file has no accounts.
+  A save changes only what the page shows and leaves every other line as it
+  is: the first `listener` line and the first `allow_anonymous` (further
+  listener blocks, such as WebSockets or TLS, keep their lines and options),
+  the first bridge with its own `topic` lines (a second bridge keeps its
+  lines). `password_file` is turned on only when the password requirement is,
+  and an existing line is kept, as 1.1.1 writes one on every save; when it
+  names the hub's password file and that file is missing, an empty one is
+  made, because Mosquitto does not start without it. The fixed values 1.x
+  writes (persistence, log file) fill in only where the file has no active
+  line of its own. The file is replaced atomically; when the broker is not
+  running a second after its restart, the old file is put back, the broker
+  started again and the save answers `mqtt_not_started`.
 - **Why:** 1.x reads a missing `allow_anonymous` as "password required", so the
   first save of its MQTT page writes `allow_anonymous false`. Zigbee2MQTT, which
   connects without a password as installed, then cannot connect, restarts over
@@ -490,6 +525,100 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   map again (which the hub's ser2net refuses, as in 1.x), with two or more its
   save fails until the ports are removed, which deletes the file. The ports
   stored on the settings page keep their form either way.
+
+### D61. The Wi-Fi hotspot is NetworkManager's own access point
+
+- **Decision:**
+  - The hotspot is one NetworkManager connection that the daemon owns,
+    `smhub-hotspot`: an access point (`802-11-wireless.mode ap`) on `wlan0` in
+    the 2.4 GHz band (`bg`), on channel 1, 6 or 11 by a fixed hash of its name
+    (NetworkManager by itself also picks 13, which phones set to the US region
+    do not show), WPA2 only (`wifi-sec.key-mgmt wpa-psk`, `proto rsn`,
+    `pairwise ccmp`, `group ccmp`), `ipv4.method shared` (NetworkManager's
+    dnsmasq hands out addresses, usually in 10.42.0.0/24, and answers DNS) and
+    `ipv6.method disabled`. It is made at the first change through the API and
+    changed with `nmcli connection modify`. It is not a saved network: it is
+    not listed, forgotten or joined as one, and `POST /wifi/connect` refuses
+    its name.
+  - On and off are the profile's `connection.autoconnect`. On: it is brought up
+    at once, and with `connection.autoconnect-priority` 100 (saved networks
+    have 0) NetworkManager picks it for the Wi-Fi at every start. Off: it is
+    brought down and does not start again, and NetworkManager joins a saved
+    network as it would without it. A new name or password while it runs
+    brings it up again. Off by default.
+  - The Wi-Fi has one radio and NetworkManager runs one connection per device,
+    so the hotspot and a Wi-Fi network exclude each other. Switching the
+    hotspot on ends the Wi-Fi connection; the UI says so first. Joining a
+    network switches the hotspot off, and a join that fails switches it back on,
+    so a hub reached only through its hotspot keeps it. A hotspot that does not
+    come up when switched on stays off; one that was on stays on. The error
+    (`hotspot_failed`) carries NetworkManager's message.
+  - Switching it on is refused (`hotspot_over_wifi`) when the request came over
+    the Wi-Fi connection it would end: the `Host` the browser asked for is an
+    address of `wlan0`, or the browser's address (nginx's `X-Real-IP`) is in
+    `wlan0`'s network and in no other connected interface's. Through stunnel
+    only `Host` tells; a host name with the browser in two of the hub's
+    networks cannot be told apart and is let through, after the UI has asked.
+  - Phones on the hotspot reach the hub only. Shared mode always forwards and
+    masquerades (`ipv4.forwarding` is ignored with it), so the profile carries
+    the routing rule `priority 100 iif wlan0 prohibit`: packets for the hub's
+    own addresses are delivered from the `local` table (rule 0) before it, and
+    everything the hub would forward from the hotspot is refused. One constant
+    in `network.rs`, `HOTSPOT_REACHES_UPLINK`, leaves the rule out.
+  - The network name starts as `SMHUB-` and the last four characters of the
+    device id (the EEPROM's UUID, in capitals), so hubs side by side differ;
+    without an EEPROM the last four hex digits of the Wi-Fi's MAC address. The
+    daemon makes the password from the kernel's random source: 12 characters
+    from 31 that cannot be mistaken for one another (lower case, without `0 o
+    1 l i`), in groups of four, about 59 bits. The owner may set a name of 1 to
+    32 bytes and a password of 8 to 63 printable ASCII characters (WPA2),
+    neither with a space at either end.
+  - The password is shown (`hotspot.password` in `GET /wifi`), unlike every
+    other secret (D8): it is there to be read out to phones, like the label on
+    a router, and whoever can read the `wifi` resource can also change it.
+  - `System.features.hotspot` is true only when everything it needs is there:
+    `nmcli` lists `wlan0` as a Wi-Fi device, the driver can be an access point
+    (`nmcli -g WIFI-PROPERTIES.AP device show wlan0` prints `yes`),
+    wpa_supplicant was built with access-point mode (its D-Bus `Capabilities`,
+    read with `dbus-send`, include `"ap"`), and `dnsmasq` is on the path. Any
+    command missing or failing counts as no. The probe runs with the other
+    features. The UI shows the hotspot only when it is true and never compares
+    OS versions.
+- **Why:** NetworkManager already owns the Wi-Fi and has a mature
+  access-point mode with its own DHCP and DNS; no daemon, service or
+  configuration file is added (1, 2), and nothing runs while the hotspot is off
+  (3). Probing for the parts rather than for an OS version lets the hotspot
+  appear on any OS image that has them (4). On OS 1.0.2 wpa_supplicant 2.11
+  lacks access-point mode (its capabilities are `pmf`, `ft`, `sha384`, `owe`,
+  `suiteb192`, `wep_disabled`), so the hotspot is hidden there.
+- **Rejected:** `hostapd` with a DHCP server of its own (another daemon and its
+  files); `ipv4.forwarding no` (ignored in shared mode); comparing OS versions
+  in the UI.
+- **Not in place:** a hotspot that opens by itself when the hub has no network.
+- **Going back:** a hotspot that is on stays on under 1.x, which starts no
+  hotspot and has no switch for it; switch it off before going back.
+- **Check:** the tests in `network.rs` drive stand-ins for `nmcli`,
+  `dbus-send` and `dnsmasq`: the probe, the profile that is made, on, off, a
+  new password, a start that fails, and a join while the hotspot is on.
+
+### D62. Live app and network details are one switch for the whole hub
+
+- **Decision:** the traffic of each interface and the memory and CPU of each
+  service are read only while "Live app and network details" is on. It is off
+  until somebody turns it on, and turning it on first says what it costs and
+  why. The switch is on Home, next to "Arrange", and in Settings → General;
+  `PATCH /metrics` sets it. Off, the daemon reads neither and keeps nothing
+  for them; CPU, memory, storage, load and uptime stay. The setting is in the
+  daemon's own file, so 1.x never sees it (D3).
+- **Why:** the two are most of the cost of a live reading: 7 ms, and about
+  60 ms each time the process list is read again, against 5.3 ms without them
+  (3). With a page open they make the daemon use 0.36 % of the core instead of
+  0.14 % (measured on the hub). The hub pays it, whoever has the page open, so the choice belongs to
+  the hub and not to a browser or an account. Off by default, because the
+  hub's memory and processor are for the user's apps; who wants to know where
+  they go turns it on.
+- **Rejected:** two switches (nobody has asked for one half of it); hiding the
+  figures in the page while the hub still reads them.
 
 ## Daemon: the hub's own hardware
 
@@ -628,14 +757,30 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
 - **Decision:** an app's settings form is generated from the `schema.json` in
   its package, as in 1.x, by one small renderer. System pages (network, Wi-Fi,
   updates, radios, backups) are written by hand with typed data. The daemon
-  validates everything; the UI adds only the hints the schema gives. A schema
+  checks types, ranges, choices and `maxLength`; the UI shows the schema's
+  hints (`placeholder`, `hiddenBy`: a field shown only while a switch is on).
+  A `pattern` (with its `pattern_message`) is checked only by the UI: the
+  daemon has no regular-expression engine, and no package uses `pattern`. An
+  optional number left empty removes the stored value, so the default
+  applies again. A schema
   field marked `"read-only": true` is the app's own value (Z-Wave JS UI's
   security keys and its `enabled` switch): the form shows it locked with a note
   and never sends it, and the daemon refuses a save that names it (422), as
-  1.x's form disables it.
+  1.x's form disables it. "Reset app" is offered, and accepted by the daemon,
+  only for a package whose schema has `system.config_reset.default: true`
+  (Zigbee2MQTT and Node-RED) and never for the hub's own packages; it deletes
+  the app's settings and its data folders and runs its setup script, as 1.x
+  does, and its dialog names the folders and says that paired devices go too.
+  Whether the app starts with the hub stays as the user set it: the setup
+  script registers the service for boot again, and the daemon puts the choice
+  back after it.
 - **Why:** app packages keep working unchanged (1). System pages need flows a
   generic form cannot express well (the UI's goals). A changed Z-Wave key would
-  cut off every secure device paired with it.
+  cut off every secure device paired with it. A data folder holds an app's
+  network (Zigbee and Z-Wave devices, Tailscale's identity): only a package
+  that asks for a reset gets one. An app that is switched off at boot is
+  often off because another app uses its radio: a reset must not make it start
+  at the next boot.
 
 ### D34. Clean page addresses
 
@@ -663,6 +808,36 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
 - **OS image:** if it is changed for another reason, its nginx should send
   `Cache-Control: no-cache` for `index.html` and a long lifetime for the hashed
   files under `/assets/`.
+
+### D59. Installable as an app, without a service worker
+
+- **Decision:** the UI is an installable web app: a manifest
+  (`/manifest.json`: name "SMHUB", `display` standalone, start and scope `/`,
+  the light `--bg` as background and theme colour) and PNG icons rendered from
+  the favicon (192 and 512 px; a 512 px maskable one with the logo at 80 % of
+  the width; a 180 px Apple touch icon without transparency).
+  `ui/scripts/icons.mjs` renders them with the tests' Chromium, by hand; the
+  PNGs are committed. `index.html` links the manifest and the Apple touch icon
+  and marks the page `mobile-web-app-capable` (and
+  `apple-mobile-web-app-capable` for iOS before 17.4). There is no service
+  worker.
+  - A full-screen app needs a secure context. Chrome on a PC installs it from
+    `localhost` and opens it in its own window (seen: Chrome 159 on Windows,
+    against `npm run preview`). On a phone the hub is reached over plain HTTP
+    or HTTPS with its own certificate, which the phone does not trust; there
+    Chrome on Android is expected to offer only "Add to Home screen", a
+    shortcut with the icon and name that opens in the browser, and Safari on
+    iPhone and iPad's "Add to Home Screen" is expected to give the full-screen
+    app, on HTTP too (both not yet seen on a device).
+- **Why:** a phone can keep the hub on its home screen with the right name and
+  icon, opened without the browser's bars where the browser allows it. It is
+  browser features only, static files that nginx already serves, nothing new
+  to load or run (1, 2): the manifest and the 180 px icon add 5 KB to the
+  first load (measured in the build report).
+- **Rejected:** a service worker. The hub is on the local network, so an
+  offline copy has nothing to offer; it would show stale state and stand in
+  the way of the version reload of D51. `apple-mobile-web-app-title`: the
+  page's title stays the hub's.
 
 ## Web UI: product
 
@@ -765,6 +940,16 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
     which signs itself in with that account on an open hub, works again after
     going back. The user-name field starts empty, with `user@localhost.com` as
     an example.
+  - 1.x can mark an account inactive (`user.is_active`); 1.1.1's UI does so
+    to the factory account. An inactive account cannot sign in, is shown as
+    disabled, and does not count when the last account is protected from
+    removal. Turning sign-in on reactivates the chosen account, so the hub is
+    never saved as locked with nobody able to sign in; turning it off
+    reactivates the factory account, which 1.x's UI signs in with on an open
+    hub, where a disabled account protects nothing. An open hub acts as the
+    factory account while it is active, else as the first active
+    administrator, else as the factory account all the same. 2.x has no
+    control to disable an account.
   - Every account can do everything, as in 1.x. The `admin` flag is stored and
     shown but grants nothing extra: when sign-in is turned on, the 1.x UI
     creates the owner's account as a non-administrator, so a check on the flag
@@ -790,6 +975,14 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
     elements; connections only to the hub.
   - A request that changes something is refused when its `Origin` names
     another site.
+  - Opening a WebSocket (any address under `/ws/`, or any request with
+    `Upgrade: websocket`) is refused with 403 unless its `Origin` names the
+    hub itself, compared with `Host` without scheme, default ports or case.
+    An upgrade is a GET that any page can start with the hub's cookie, so
+    without this check another site could open the terminal on an open hub.
+    Browsers always send `Origin` on an upgrade; a request without one is
+    accepted only with an API token (`Authorization: Bearer`, scripts) or on
+    the local socket.
   - Text from packages and changelogs is shown through a sanitiser, never
     inserted as raw HTML.
   - An embedded app's page never receives the hub's session: the cookie is
@@ -802,10 +995,61 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
 - **Decision:** a signed-in user makes named tokens (`/tokens`); a program
   sends one as `Authorization: Bearer`. The daemon keeps only its hash, acts as
   the user who made it, and refuses a token on sign-in, account, token and
-  terminal routes. A token's value is shown once.
+  terminal routes, and on restoring a backup (uploaded or factory), which
+  writes files as root (D60). A token's value is shown once.
 - **Why:** Home Assistant and scripts need the API on hubs with a password
   (infrared, buzzer, light); a shared password in their configuration would be
   worse.
+
+### D60. A restore writes only where a backup belongs
+
+- **Decision:** a backup's `metadata.json` names folders; the archive does
+  not decide what is emptied or written. Each folder name is normalised first
+  (absolute, no `..`, no empty or `.` parts, no trailing slash). A folder is
+  restored only if it is
+  1. the device user's home folder (merged, never emptied) or a folder inside
+     it;
+  2. a data folder of a package installed on this hub (its schema), or a
+     folder inside one;
+  3. an extra folder saved in this hub's backup settings (never `/`), or a
+     folder inside one;
+  4. a data folder of an app that is not installed here: `/opt/<app>/<sub>…`
+     or `/var/lib/<app>…` that does not exist on this hub, so nothing is
+     emptied or overwritten and the data waits for the app. Never
+     `/var/lib/opkg`, and never the shared folders under `/opt` (`bin`,
+     `lib`, `share`, `etc`, `firmware` and the like).
+
+  A restored folder must be a real directory at its own path (or, when it is
+  new, its nearest existing parent must be): nothing on the way may be a
+  link. Every other folder is left untouched, neither emptied nor extracted,
+  and is listed with the reason: it belongs to the system, it exists but
+  belongs to no installed app, or it is not a real folder here.
+  - Before anything changes, the member list is read (`tar -t` for names,
+    `tar -tv` for the type, from the first field only, in the C locale): every
+    member but `metadata.json` lies in a folder the metadata names, with no
+    absolute name and no `..`; there are no devices and no pipes; a hard link
+    that is restored points into a restored folder; a line that cannot be
+    understood refuses the whole restore. Symlinks are allowed; GNU tar's own
+    protection against links that lead outside stays on (`-P` is never
+    passed).
+  - Only the restored folders are extracted (named to tar; a skipped folder
+    inside a restored one is excluded). A restored folder is emptied first
+    only when the archive has members for it, off the async runtime. Owners
+    and modes are kept, as apps run as their own users.
+  - The same rule holds for the factory backup. The check also runs for the
+    preview of an uploaded backup and of the factory backup (`dry_run`), so
+    the user sees the skipped folders before confirming; the operation lists
+    them again.
+  - API tokens cannot restore (D55).
+  - Known limit: a symlink that already exists inside the home folder can
+    redirect merged files. Planting one takes shell access as the device
+    user.
+- **Why:** 1.x emptied every folder the metadata named and extracted every
+  member to `/` as root, so a crafted or foreign backup could wipe `/etc` or
+  place root-owned files anywhere. Honest backups name only the folders
+  above: 1.x and 2.x backups name the home folder, the apps' data folders and
+  the user's extra folders; the OS's factory backup names the installed apps'
+  data folders. They stay interchangeable (D3).
 
 ## Quality
 
@@ -880,8 +1124,9 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
 - **Why:** the OS image's check polls every 15 s while the backend starts, and
   every app waits for it. The daemon is up before the check first asks, so apps
   are released at once, with no change to the OS image (3). Measured on the
-  development hub: the daemon is ready 170–440 ms after it starts, about 4 s
-  into boot.
+  development hub: the daemon is ready 170–440 ms after it starts, 35 s after
+  the kernel starts, and the check passes at 44 s (the kernel's uptime, from
+  the boot record).
 
 ## Direct dependencies
 
@@ -898,7 +1143,7 @@ Versions are the ones in `Cargo.lock` and `ui/package-lock.json`.
 | `rusqlite` (bundled SQLite) | 0.40.2 (SQLite 3.53.2) | database | thin binding over SQLite; in use since 2014 |
 | `argon2`, `bcrypt`, `pbkdf2`, `sha2`, `base64` | 0.5.3, 0.17.1, 0.12.2, 0.10.9, 0.22.1 | password hashes, session token hashes, mosquitto password file | the same crates ship on hubs inside 1.x's `smhub_rs` |
 | `getrandom` | 0.3.4 | session tokens, operation identifiers | the standard source of random bytes |
-| `nix` | 0.31.3 | terminals, socket credentials, process groups, the modem's serial settings | the usual safe wrapper over Linux system calls; since 2015 |
+| `nix` | 0.31.3 | terminals, socket credentials, process groups, the modem's serial settings, the page size | the usual safe wrapper over Linux system calls; since 2015 |
 | `inotify` | 0.11.5 | following log files and OpenRC/opkg state without polling | small wrapper over the kernel interface |
 | `tracing`, `tracing-subscriber` | 0.1.44, 0.3.23 | logging | from the Tokio project |
 | `serde-saphyr` | 1.3.0 | reading and writing app config files in YAML (`zigbee2mqtt`); reading the serial bridge's entries (D58) | **the weak spot:** a stable 1.x release, but young; its parser, `granit-parser`, is the same author's fork of the `saphyr` parser. It sits behind `smhub-sys`'s `appconfig` module, and the API write test on a hub checks a byte-exact round trip of Zigbee2MQTT's `configuration.yaml` |

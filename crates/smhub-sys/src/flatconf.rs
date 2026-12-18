@@ -135,18 +135,76 @@ impl FlatConf {
     /// Set a key to one or more values. An empty value comments the line out; existing lines are
     /// updated in place, extra values inserted after the last one, surplus lines removed.
     pub fn set(&mut self, key: &str, values: &[String]) {
+        self.set_in(key, values, 0..self.lines.len());
+    }
+
+    /// Index of the `n`-th active line of a key.
+    pub fn active_at(&self, key: &str, n: usize) -> Option<usize> {
+        self.lines.iter().enumerate().filter(|(_, l)| l.kind == Kind::Entry && l.key == key).nth(n).map(|(i, _)| i)
+    }
+
+    /// Number of lines.
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Whether the file has no lines.
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// Values of a key from active lines with an index in `range`.
+    pub fn get_active_in(&self, key: &str, range: std::ops::Range<usize>) -> Vec<String> {
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| range.contains(i) && l.kind == Kind::Entry && l.key == key)
+            .map(|(_, l)| l.value.clone())
+            .collect()
+    }
+
+    /// Set one line of a key and leave every other line of it alone: the first active line, else
+    /// the first commented-out one (turned on), else a new line at the end. An empty value
+    /// comments the line out (and adds nothing when there is no line).
+    pub fn set_first(&mut self, key: &str, value: &str) {
+        let at = self.active_at(key, 0).or_else(|| self.lines.iter().position(|l| l.kind == Kind::Disabled && l.key == key));
+        match at {
+            Some(i) => {
+                let line = &mut self.lines[i];
+                if value.is_empty() {
+                    if line.kind == Kind::Entry {
+                        line.kind = Kind::Disabled;
+                        line.value.clear();
+                    }
+                } else {
+                    line.kind = Kind::Entry;
+                    value.clone_into(&mut line.value);
+                }
+            }
+            None if !value.is_empty() => {
+                let l = self.new_line(key, value);
+                self.lines.push(l);
+            }
+            None => {}
+        }
+    }
+
+    /// `set`, limited to the lines with an index in `range`; new lines go after the last line of
+    /// the key in the range, or at the range's end.
+    pub fn set_in(&mut self, key: &str, values: &[String], range: std::ops::Range<usize>) {
         let values: Vec<String> = if values.is_empty() { vec![String::new()] } else { values.to_vec() };
+        let end = range.end.min(self.lines.len());
         let existing: Vec<usize> = self
             .lines
             .iter()
             .enumerate()
-            .filter(|(_, l)| matches!(l.kind, Kind::Entry | Kind::Disabled) && l.key == key)
+            .filter(|(i, l)| range.contains(i) && matches!(l.kind, Kind::Entry | Kind::Disabled) && l.key == key)
             .map(|(i, _)| i)
             .collect();
         if existing.is_empty() {
-            for v in values.iter().filter(|v| !v.is_empty()) {
+            for (k, v) in values.iter().filter(|v| !v.is_empty()).enumerate() {
                 let l = self.new_line(key, v);
-                self.lines.push(l);
+                self.lines.insert(end + k, l);
             }
             return;
         }

@@ -112,6 +112,20 @@ export function bytes(value: number | null | undefined, digits?: number): string
   );
 }
 
+const RATE_UNITS = ['byte-per-second', 'kilobyte-per-second', 'megabyte-per-second', 'gigabyte-per-second'] as const;
+
+/** A transfer rate given in bytes per second, scaled like `bytes()` (SI units). */
+export function rate(bytesPerSecond: number | null | undefined): string {
+  if (bytesPerSecond === null || bytesPerSecond === undefined || !Number.isFinite(bytesPerSecond)) return '–';
+  let i = 0;
+  let v = Math.abs(bytesPerSecond);
+  while (v >= 1000 && i < RATE_UNITS.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return nf({ style: 'unit', unit: RATE_UNITS[i], unitDisplay: 'short', maximumFractionDigits: v < 10 && i > 0 ? 1 : 0 }).format(Math.sign(bytesPerSecond) * v);
+}
+
 /** A data rate in megabits per second. */
 export function mbps(value: number): string {
   return nf({ style: 'unit', unit: 'megabit-per-second', unitDisplay: 'short', maximumFractionDigits: 0 }).format(value);

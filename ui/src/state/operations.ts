@@ -1,9 +1,11 @@
 // Long operations (installs, OS updates, flashing, restores). Their progress
 // arrives on the event connection; the shell's tray shows them on every page.
 import { computed, effect } from '@preact/signals';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Operation, OperationKind } from '../api/types';
 import { t, tx } from '../text/i18n';
 import { appTitle } from '../text/names';
+import { addRestartNotice } from './notices';
 import { errorText } from './save';
 import { toast } from './toasts';
 import { live, upsertOperation } from './store';
@@ -55,6 +57,29 @@ export function operationStep(op: Operation): string | undefined {
   return tx(`step.${op.step}`, op.step);
 }
 
+/**
+ * Whether a running operation is at its end (progress 99 % or more) and its step has not
+ * changed for `ms`: the hub is still finishing (a radio starts, its app is started again).
+ * Counted from when this page saw the step, as the operation carries no step time.
+ */
+export function useStillFinishing(op: Operation | undefined, ms = 60_000): boolean {
+  const running = op?.state === 'running';
+  const key = running && op ? `${op.id}|${op.step ?? ''}` : '';
+  const seen = useRef({ key, at: Date.now() });
+  if (seen.current.key !== key) seen.current = { key, at: Date.now() };
+  const near = running && (op?.progress ?? 0) >= 99;
+  const [, rerender] = useState(0);
+  const at = seen.current.at;
+  useEffect(() => {
+    if (!near) return;
+    const left = at + ms - Date.now();
+    if (left <= 0) return;
+    const timer = setTimeout(() => rerender((n) => n + 1), left + 50);
+    return () => clearTimeout(timer);
+  }, [near, at, ms]);
+  return near && Date.now() - at >= ms;
+}
+
 // Tell the user when an operation ends, wherever they are.
 const seen = new Map<string, Operation['state']>();
 let primed = false;
@@ -65,6 +90,8 @@ effect(() => {
     seen.set(op.id, op.state);
     if (!primed || prev !== 'running' || op.state === 'running') continue;
     toast({ text: operationTitle(op), tone: op.state === 'succeeded' ? 'ok' : 'danger' });
+    // an installed OS update needs a restart: say so in the one place for it, on every page
+    if (op.kind === 'os_update' && op.state === 'succeeded' && op.reboot_needed) addRestartNotice({ id: 'os-update', kind: 'hub', reason: t('restart.osUpdate') });
   }
   if (ops.length || live('operations').value) primed = true;
   if (seen.size > 100) for (const k of [...seen.keys()].slice(0, seen.size - 100)) seen.delete(k);

@@ -106,6 +106,14 @@ for (const level of ['simple', 'advanced'] as const) {
       await expect(page.getByRole('dialog')).toBeVisible();
       await checkA11y(page, `time zone dialog (${level})`);
     });
+
+    test('hotspot dialog', async ({ page }) => {
+      test.skip(!system.features.hotspot, 'this hub cannot run a hotspot');
+      await open(page, '/network/wifi');
+      await page.getByRole('button', { name: 'Change name or password' }).click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await checkA11y(page, `hotspot dialog (${level})`);
+    });
   });
 }
 
@@ -144,6 +152,34 @@ test.describe('shell', () => {
     await checkA11y(page, 'more sheet');
   });
 
+  test('a dialog keeps what is typed in the instant it opens', async ({ page, request }) => {
+    test.skip(!system.features.wifi, 'this hub has no Wi-Fi');
+    test.skip(!(await getJson<{ enabled: boolean }>(request, '/wifi')).enabled, 'Wi-Fi is switched off');
+    await open(page, '/network/wifi');
+    await expect(page.getByRole('button', { name: 'Hidden network' })).toBeVisible();
+    // the name goes in as the dialog opens, before any later effect of the page can run: a
+    // dialog that empties its fields too late shows the text and keeps its button disabled
+    const state = await page.evaluate(
+      () =>
+        new Promise<{ shown: string; connectDisabled: boolean }>((done) => {
+          const seen = new MutationObserver(() => {
+            const field = document.querySelector<HTMLInputElement>('dialog[open] input[type=text]');
+            if (!field) return;
+            seen.disconnect();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'a-network');
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            setTimeout(() => {
+              const submit = field.closest('dialog')!.querySelector<HTMLButtonElement>('button[type=submit]')!;
+              done({ shown: field.value, connectDisabled: submit.disabled });
+            }, 500);
+          });
+          seen.observe(document.body, { childList: true, subtree: true, attributes: true });
+          [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Hidden network')!.click();
+        }),
+    );
+    expect(state).toEqual({ shown: 'a-network', connectDisabled: false });
+  });
+
   test('a setting saved from the page, and undone', async ({ page, request }) => {
     await setPrefs(request, { theme: 'light' });
     await open(page, '/settings/appearance');
@@ -154,6 +190,53 @@ test.describe('shell', () => {
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await expect.poll(async () => (await getJson<Preferences>(request, '/preferences')).theme).toBe('light');
+  });
+
+  test('Settings → System lists the fitted add-on modules', async ({ page }) => {
+    // The tests build a release UI, which leaves a UPS board out of the list.
+    const f = system.features;
+    const fitted = [f.lte && '4G', f.zwave && 'Z-Wave', f.poe && 'PoE'].filter((m): m is string => !!m);
+    await open(page, '/settings/system');
+    const row = page.locator('dl > div').filter({ has: page.getByText('Add-on modules', { exact: true }) });
+    if (fitted.length) for (const m of fitted) await expect(row.locator('dd')).toContainText(m);
+    else if (f.module_slots) await expect(row.locator('dd')).toHaveText('None');
+    else await expect(row).toHaveCount(0);
+  });
+
+  test('live details are turned off and on for the whole hub', async ({ page, request }) => {
+    const metrics = async () => (await request.get('/api/v2/metrics')).json();
+    const before = (await metrics()).live_details;
+    try {
+      await request.patch('/api/v2/metrics', { data: { live_details: false } });
+      await open(page, '/');
+      const sw = page.getByRole('switch', { name: 'Live app and network details' });
+      const byApp = page.getByRole('heading', { name: 'By app' });
+      const ask = page.getByRole('dialog', { name: 'Turn on live app and network details?' });
+      await expect(sw).not.toBeChecked();
+      await expect(byApp).toHaveCount(0);
+      // turning them on says what they cost; a change of mind leaves the switch off
+      await sw.click();
+      await expect(ask).toContainText('every running program');
+      await checkA11y(page, '/ (the notice about live details)');
+      await ask.getByRole('button', { name: 'Cancel' }).click();
+      await expect(sw).not.toBeChecked();
+      expect((await metrics()).live_details).toBe(false);
+      await sw.click();
+      await ask.getByRole('button', { name: 'Turn on' }).click();
+      await expect(sw).toBeChecked();
+      await expect(byApp).toBeVisible();
+      // the same setting, with its explanation, in the settings
+      await open(page, '/settings/general');
+      await expect(sw).toBeChecked();
+      await sw.click();
+      await expect(sw).not.toBeChecked();
+      await expect.poll(metrics).toMatchObject({ live_details: false, traffic: [], programs: [] });
+      await open(page, '/');
+      await expect(sw).not.toBeChecked();
+      await expect(byApp).toHaveCount(0);
+    } finally {
+      await request.patch('/api/v2/metrics', { data: { live_details: before } });
+    }
   });
 
   test('dark theme', async ({ page, request }) => {

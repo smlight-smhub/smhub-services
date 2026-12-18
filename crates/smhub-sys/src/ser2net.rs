@@ -253,15 +253,23 @@ impl Sys {
             return Err(Error::invalid("ports", format!("share at most {MAX_PORTS} ports")));
         }
         let mut seen = BTreeSet::new();
-        for p in ports {
+        // a device by its own path and by where it leads (a by-id link and its ttyUSB node are
+        // the same device): ser2net cannot open one device for two ports
+        let mut devices: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
+        for (i, p) in ports.iter().enumerate() {
             if !valid_device(&p.device) {
-                return Err(Error::invalid("ports", format!("{} is not a serial device", p.device)));
+                return Err(Error::invalid(&format!("ports.{i}.device"), format!("{} is not a serial device", p.device)));
             }
+            let real = std::fs::canonicalize(self.p(&p.device)).ok();
+            if devices.iter().any(|(d, r)| *d == p.device || (real.is_some() && *r == real)) {
+                return Err(Error::invalid(&format!("ports.{i}.device"), format!("{} is shared twice", p.device)));
+            }
+            devices.push((p.device.clone(), real));
             if p.tcp_port == 0 || !seen.insert(p.tcp_port) {
-                return Err(Error::invalid("ports", format!("TCP port {} is used twice or invalid", p.tcp_port)));
+                return Err(Error::invalid(&format!("ports.{i}.tcp_port"), format!("TCP port {} is used twice or invalid", p.tcp_port)));
             }
             if !BAUDS.contains(&p.baud) {
-                return Err(Error::invalid("ports", format!("{} is not a standard baud rate", p.baud)));
+                return Err(Error::invalid(&format!("ports.{i}.baud"), format!("{} is not a standard baud rate", p.baud)));
             }
         }
         let path = self.p(YAML);
@@ -423,6 +431,28 @@ mod tests {
             assert!(s.set_ser2net_ports(&bad).is_err(), "{bad:?}");
         }
         assert!(!root.join("etc/ser2net/ser2net.yaml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_or_a_tcp_port_twice_is_refused_at_its_field() {
+        let (s, root) = sys("twice", None);
+        let field = |r: Result<String>| match r {
+            Err(Error::Invalid { field, .. }) => field,
+            _ => None,
+        };
+        let r = s.set_ser2net_ports(&[port("/dev/ttyUSB0", 6638, 115_200), port("/dev/ttyUSB0", 6639, 9600)]);
+        assert_eq!(field(r).as_deref(), Some("ports.1.device"));
+        let r = s.set_ser2net_ports(&[port("/dev/ttyS1", 6638, 115_200), port("/dev/ttyS2", 6638, 9600)]);
+        assert_eq!(field(r).as_deref(), Some("ports.1.tcp_port"));
+        // a by-id link and the node it leads to are one device
+        std::fs::create_dir_all(root.join("dev/serial/by-id")).unwrap_or_default();
+        std::fs::write(root.join("dev/ttyUSB0"), "").unwrap_or_default();
+        let _ = std::os::unix::fs::symlink("../../ttyUSB0", root.join("dev/serial/by-id/usb-x-if00-port0"));
+        let r = s.set_ser2net_ports(&[port("/dev/ttyUSB0", 6638, 115_200), port("/dev/serial/by-id/usb-x-if00-port0", 6639, 9600)]);
+        assert_eq!(field(r).as_deref(), Some("ports.1.device"));
+        assert!(!root.join("etc/ser2net/ser2net.yaml").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
