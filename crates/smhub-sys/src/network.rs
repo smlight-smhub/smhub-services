@@ -11,10 +11,12 @@ use std::time::Duration;
 use serde::Serialize;
 use smhub_model::{Error, Result};
 
-use crate::{Sys, fsx};
+use crate::{Sys, fsx, lock};
 
 const NM_TIMEOUT: Duration = Duration::from_secs(20);
 const UP_TIMEOUT: Duration = Duration::from_secs(60);
+/// nmcli's exit code for "no such connection profile".
+const NM_NOT_FOUND: i32 = 10;
 pub const WIFI_IF: &str = "wlan0";
 pub const ETH_IF: &str = "eth0";
 pub const WG_NAME: &str = "wg0";
@@ -209,21 +211,50 @@ pub struct HotspotChange {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct HotspotProfile {
     ssid: String,
-    psk: String,
+    /// `None` or empty: not known (see [`Sys::hotspot_psk`]).
+    psk: Option<String>,
     autoconnect: bool,
 }
 
-/// Parse `nmcli -s -t -f 802-11-wireless.ssid,802-11-wireless-security.psk,connection.autoconnect
-/// connection show smhub-hotspot`. In this form nmcli prints each property as `name:value` with
-/// the value as it is, not escaped (checked with nmcli 1.56 on a hub), so the line is split at
-/// its first colon only: a name or a password may contain `:` and `\`.
+/// The hotspot's password in NetworkManager's key file. NetworkManager writes the section as
+/// `[wifi-security]` and reads the setting's full name as well.
+fn parse_hotspot_psk(text: &str) -> Option<String> {
+    let kf = parse_keyfile(text);
+    ["wifi-security", "802-11-wireless-security"].iter().find_map(|s| kf.get(*s)?.get("psk")).map(|v| keyfile_unescape(v)).filter(|p| !p.is_empty())
+}
+
+/// Undo the escapes of GLib's key files: `\s` (a space at the start), `\n`, `\t`, `\r`, `\\`.
+fn keyfile_unescape(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') | None => out.push('\\'),
+            Some(other) => out.extend(['\\', other]),
+        }
+    }
+    out
+}
+
+/// Parse what `nmcli -t -f <properties> connection show smhub-hotspot` prints of the name, the
+/// password (with `-s`) and `connection.autoconnect`. In this form nmcli prints each property as
+/// `name:value` with the value as it is, not escaped (checked with nmcli 1.56 on a hub), so the
+/// line is split at its first colon only: a name or a password may contain `:` and `\`.
 fn parse_hotspot_profile(text: &str) -> HotspotProfile {
     let mut p = HotspotProfile::default();
     for line in text.lines() {
         let Some((k, v)) = line.split_once(':') else { continue };
         match k {
             "802-11-wireless.ssid" => p.ssid = v.to_string(),
-            "802-11-wireless-security.psk" => p.psk = v.to_string(),
+            "802-11-wireless-security.psk" => p.psk = Some(v.to_string()),
             "connection.autoconnect" => p.autoconnect = v == "yes",
             _ => {}
         }
@@ -735,7 +766,7 @@ impl Sys {
         let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
         self.nmcli(&refs, NM_TIMEOUT).await?;
         // one radio: joining a network switches the hotspot off, so a restart joins it too
-        let hotspot_on = self.hotspot_profile().await.is_some_and(|p| p.autoconnect);
+        let hotspot_on = self.hotspot_profile().await.ok().flatten().is_some_and(|p| p.autoconnect);
         if hotspot_on {
             self.nmcli(&["connection", "modify", HOTSPOT_NAME, "connection.autoconnect", "no"], NM_TIMEOUT).await?;
         }
@@ -753,15 +784,38 @@ impl Sys {
         up
     }
 
-    /// The hotspot's profile, or `None` when there is none.
-    async fn hotspot_profile(&self) -> Option<HotspotProfile> {
-        self.nmcli(
-            &["-s", "-t", "-f", "802-11-wireless.ssid,802-11-wireless-security.psk,connection.autoconnect", "connection", "show", HOTSPOT_NAME],
-            NM_TIMEOUT,
-        )
-        .await
-        .ok()
-        .map(|t| parse_hotspot_profile(&t))
+    /// The hotspot's profile; `None` when there is none, which nmcli says with an exit code of
+    /// its own. Anything else that goes wrong (no answer from NetworkManager, out of time) is an
+    /// error: taken for "none", the next change would add a second profile with a new password.
+    async fn hotspot_profile(&self) -> Result<Option<HotspotProfile>> {
+        let out = self.exec("nmcli", &["-t", "-f", "802-11-wireless.ssid,connection.autoconnect", "connection", "show", HOTSPOT_NAME], NM_TIMEOUT).await?;
+        match out.code {
+            0 => Ok(Some(HotspotProfile { psk: self.hotspot_psk().await, ..parse_hotspot_profile(&out.stdout) })),
+            NM_NOT_FOUND => Ok(None),
+            _ => Err(Error::Unavailable(out.error_text())),
+        }
+    }
+
+    /// The hotspot's password, from NetworkManager's key file; `None` when it is not known.
+    ///
+    /// Not with `nmcli -s`: NetworkManager 1.56 answers that and then reports the profile as
+    /// changed (`nmcli monitor`: "smhub-hotspot: connection profile changed"). The daemon
+    /// follows those reports while a network page is open and reads the Wi-Fi again, so asking
+    /// this way made it read without end. Only when the file does not tell is NetworkManager
+    /// asked, once: the answer is kept until the hotspot is changed or gone.
+    ///
+    /// An answer without a password is not "none": NetworkManager 1.56 gave one, without an
+    /// error, to 4 of 100 such reads of a profile that has a password (measured on a hub).
+    async fn hotspot_psk(&self) -> Option<String> {
+        let file = self.p(&format!("{CONN_DIR}/{HOTSPOT_NAME}.nmconnection"));
+        let known = std::fs::read_to_string(file).ok().and_then(|t| parse_hotspot_psk(&t)).or_else(|| lock(&self.hotspot_psk).clone());
+        if known.is_some() {
+            return known;
+        }
+        let text = self.nmcli(&["-s", "-t", "-f", "802-11-wireless-security.psk", "connection", "show", HOTSPOT_NAME], NM_TIMEOUT).await.ok()?;
+        let psk = parse_hotspot_profile(&text).psk.filter(|p| !p.is_empty())?;
+        *lock(&self.hotspot_psk) = Some(psk.clone());
+        Some(psk)
     }
 
     /// The default network name of this hub's hotspot.
@@ -773,14 +827,19 @@ impl Sys {
     /// The hotspot's state; its profile is read only when `has_profile` (from the connection
     /// list), which saves a call on hubs that never used it.
     async fn hotspot_state(&self, ifaces: &[Interface], has_profile: bool) -> Hotspot {
-        let profile = if has_profile { self.hotspot_profile().await } else { None };
+        let profile = if has_profile {
+            self.hotspot_profile().await.ok().flatten()
+        } else {
+            *lock(&self.hotspot_psk) = None;
+            None
+        };
         let wlan = ifaces.iter().find(|i| i.name == WIFI_IF && i.connection.as_deref() == Some(HOTSPOT_NAME));
         let active = wlan.is_some_and(|w| w.state == "connected");
         Hotspot {
             enabled: profile.as_ref().is_some_and(|p| p.autoconnect),
             active,
             ssid: profile.as_ref().map(|p| p.ssid.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| self.hotspot_default_ssid()),
-            password: profile.map(|p| p.psk).filter(|p| !p.is_empty()),
+            password: profile.and_then(|p| p.psk),
             address: wlan
                 .filter(|_| active)
                 .and_then(|w| w.addresses.iter().filter_map(|a| ip_of(a)).find(IpAddr::is_ipv4))
@@ -794,7 +853,8 @@ impl Sys {
     /// connection to a network. Off: it no longer connects automatically and is brought down;
     /// NetworkManager then joins a saved network. A new name or password while it runs brings it
     /// up again, so joined phones must join again. When it does not come up after being switched
-    /// on, it stays off; one that was on stays on.
+    /// on, it stays off; one that was on stays on. When the profile cannot be read nothing is
+    /// changed, nor when only its password cannot, unless the change brings one.
     pub async fn set_hotspot(&self, change: &HotspotChange) -> Result<()> {
         if let Some(s) = &change.ssid {
             check_hotspot_ssid(s)?;
@@ -802,7 +862,11 @@ impl Sys {
         if let Some(p) = &change.password {
             check_hotspot_password(p)?;
         }
-        let profile = self.hotspot_profile().await;
+        *lock(&self.hotspot_psk) = None;
+        let profile = self
+            .hotspot_profile()
+            .await
+            .map_err(|e| Error::Unavailable(format!("the hotspot's settings cannot be read, so nothing was changed; try again ({})", e.message())))?;
         let was_on = profile.as_ref().is_some_and(|p| p.autoconnect);
         let on = change.enabled.unwrap_or(was_on);
         if profile.is_none() && !on && change.ssid.is_none() && change.password.is_none() {
@@ -810,11 +874,17 @@ impl Sys {
         }
         let old = profile.clone().unwrap_or_default();
         let ssid = change.ssid.clone().or_else(|| Some(old.ssid.clone()).filter(|s| !s.is_empty())).unwrap_or_else(|| self.hotspot_default_ssid());
-        let psk = match change.password.clone().or_else(|| Some(old.psk.clone()).filter(|p| !p.is_empty())) {
-            Some(p) => p,
-            None => smhub_auth::new_wifi_password()?,
+        let psk = match (&change.password, &old.psk) {
+            (Some(p), _) => p.clone(),
+            (None, Some(p)) => p.clone(),
+            // a password that cannot be read is not "no password": a new one here would lock out
+            // every phone that knows the old one
+            (None, None) if profile.is_some() => {
+                return Err(Error::Unavailable("the hotspot's password cannot be read, so nothing was changed; try again, or set a password".into()));
+            }
+            (None, None) => smhub_auth::new_wifi_password()?,
         };
-        let changed = profile.is_none() || ssid != old.ssid || psk != old.psk;
+        let changed = profile.is_none() || ssid != old.ssid || old.psk.as_ref() != Some(&psk);
         let active = self.interfaces().await.iter().any(|i| i.name == WIFI_IF && i.connection.as_deref() == Some(HOTSPOT_NAME) && i.state != "disconnected");
         let mut cmd: Vec<String> = if profile.is_some() {
             vec!["connection".into(), "modify".into(), HOTSPOT_NAME.into()]
@@ -823,6 +893,7 @@ impl Sys {
         };
         cmd.extend(hotspot_args(&ssid, &psk, on));
         let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+        *lock(&self.hotspot_psk) = None;
         self.nmcli(&refs, NM_TIMEOUT).await?;
         if on && (!active || changed) {
             if let Err(e) = self.nmcli(&["connection", "up", HOTSPOT_NAME], UP_TIMEOUT).await {
@@ -1093,8 +1164,31 @@ mod tests {
     fn hotspot_profile_from_nmcli() {
         // as nmcli 1.56 prints it on a hub: values not escaped, ':' and '\' as they are
         let p = parse_hotspot_profile("802-11-wireless.ssid:Hub:Lab\n802-11-wireless-security.psk:test:pass\\word 9\nconnection.autoconnect:yes\n");
-        assert_eq!(p, HotspotProfile { ssid: "Hub:Lab".into(), psk: "test:pass\\word 9".into(), autoconnect: true });
+        assert_eq!(p, HotspotProfile { ssid: "Hub:Lab".into(), psk: Some("test:pass\\word 9".into()), autoconnect: true });
         assert!(!parse_hotspot_profile("connection.autoconnect:no\n").autoconnect);
+        assert_eq!(parse_hotspot_profile("802-11-wireless.ssid:Hub\n").psk, None);
+        assert_eq!(parse_hotspot_profile("802-11-wireless-security.psk:\n").psk.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn hotspot_password_from_the_key_file() {
+        // as NetworkManager 1.56 writes it
+        let file = |psk: &str| format!("[connection]\nid=smhub-hotspot\ntype=wifi\n\n[wifi]\nband=bg\nmode=ap\nssid=SMHUB-12CD\n\n[wifi-security]\nkey-mgmt=wpa-psk\n{psk}\n[ipv4]\nmethod=shared\n");
+        for (line, want) in [
+            ("psk=k7mq-3xtd-p9wa\n", Some("k7mq-3xtd-p9wa")),
+            (r"psk=te\\st; x#y=z", Some(r"te\st; x#y=z")),
+            (r"psk=a\\nb:c", Some(r"a\nb:c")),
+            ("psk=[x] 12345678\n", Some("[x] 12345678")),
+            (r"psk=\sone\ttwo\nthree\rfour\q", Some(" one\ttwo\nthree\rfour\\q")),
+            ("psk=\n", None),
+            ("psk-flags=1\n", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_hotspot_psk(&file(&format!("{line}\n"))).as_deref(), want, "{line}");
+        }
+        assert_eq!(parse_hotspot_psk("[802-11-wireless-security]\npsk=12345678\n").as_deref(), Some("12345678"));
+        // a key of that name in another section is not the password
+        assert_eq!(parse_hotspot_psk("[wifi]\npsk=12345678\n"), None);
     }
 
     #[test]
@@ -1215,7 +1309,7 @@ mod tests {
             r#"#!/bin/sh
 echo "$*" >> '{d}/calls'
 case "$*" in
-  *"connection show smhub-hotspot") [ -f '{d}/profile' ] && cat '{d}/profile' && exit 0; echo "Error: smhub-hotspot - no such connection profile." >&2; exit 10 ;;
+  *"connection show smhub-hotspot") [ -f '{d}/show-fails' ] && {{ echo "Error: Could not create NMClient object" >&2; exit "$(cat '{d}/show-fails')"; }}; [ -f '{d}/profile' ] && {{ [ "$1" != -s ] && grep -v psk '{d}/profile' && exit 0; [ -f '{d}/no-secrets' ] && exit 4; cat '{d}/profile'; exit 0; }}; echo "Error: smhub-hotspot - no such connection profile." >&2; exit 10 ;;
   "-t -f GENERAL.DEVICE"*) cat '{d}/devices' 2>/dev/null; exit 0 ;;
   "-t -f NAME,TYPE,AUTOCONNECT connection show") cat '{d}/connections' 2>/dev/null; exit 0 ;;
   "-g 802-11-wireless.ssid connection show "*) echo "${{*##* }}"; exit 0 ;;
@@ -1240,6 +1334,14 @@ exit 0
         let t = std::fs::read_to_string(root.join("calls")).unwrap_or_default();
         let _ = std::fs::remove_file(root.join("calls"));
         t.lines().map(str::to_owned).collect()
+    }
+
+    /// NetworkManager's key file of the hotspot, with this password.
+    #[cfg(unix)]
+    fn key_file(root: &std::path::Path, psk: &str) {
+        let dir = root.join(CONN_DIR.trim_start_matches('/'));
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        std::fs::write(dir.join("smhub-hotspot.nmconnection"), format!("[wifi-security]\npsk={psk}\n")).unwrap_or_default();
     }
 
     #[cfg(unix)]
@@ -1274,6 +1376,133 @@ exit 0
         let psk = add.rsplit(' ').next().unwrap_or_default();
         assert!(psk.len() == 14 && psk.matches('-').count() == 2, "{psk}");
         assert_eq!(c.last().map(String::as_str), Some("connection up smhub-hotspot"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// Reading secrets makes NetworkManager report a change, which makes the daemon read again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_hotspots_password_is_not_asked_for_again_and_again() -> Result<()> {
+        let secrets = |c: &[String]| c.iter().filter(|l| l.split(' ').any(|a| a == "-s")).count();
+        let (sys, root) = fake_nm("secrets");
+        std::fs::write(root.join("profile"), PROFILE_ON).unwrap_or_default();
+        std::fs::write(root.join("devices"), ON_AIR).unwrap_or_default();
+        std::fs::write(root.join("connections"), "smhub-hotspot:802-11-wireless:yes\n").unwrap_or_default();
+        // no key file: asked once, then known
+        for _ in 0..4 {
+            assert_eq!(sys.wifi().await.hotspot.password.as_deref(), Some("k7mq-3xtd-p9wa"));
+        }
+        assert_eq!(secrets(&calls(&root)), 1);
+        // changed by the daemon: the kept answer is dropped
+        sys.set_hotspot(&HotspotChange { password: Some("new password".into()), ..Default::default() }).await?;
+        std::fs::write(root.join("profile"), PROFILE_ON.replace("k7mq-3xtd-p9wa", "new password")).unwrap_or_default();
+        let _ = calls(&root);
+        for _ in 0..3 {
+            assert_eq!(sys.wifi().await.hotspot.password.as_deref(), Some("new password"));
+        }
+        assert_eq!(secrets(&calls(&root)), 1);
+        // the profile is gone, and a later one has another password
+        std::fs::write(root.join("connections"), "").unwrap_or_default();
+        assert_eq!(sys.wifi().await.hotspot.password, None);
+        std::fs::write(root.join("connections"), "smhub-hotspot:802-11-wireless:yes\n").unwrap_or_default();
+        std::fs::write(root.join("profile"), PROFILE_ON).unwrap_or_default();
+        assert_eq!(sys.wifi().await.hotspot.password.as_deref(), Some("k7mq-3xtd-p9wa"));
+        // with the key file NetworkManager is never asked, whether the hotspot is on or off (its
+        // profile stays), and a change made elsewhere is seen
+        key_file(&root, "from the file");
+        let _ = calls(&root);
+        for (on, p) in [(true, "from the file"), (true, "changed by hand"), (false, "changed by hand")] {
+            key_file(&root, p);
+            if !on {
+                std::fs::write(root.join("profile"), PROFILE_ON.replace("autoconnect:yes", "autoconnect:no")).unwrap_or_default();
+                std::fs::write(root.join("devices"), "GENERAL.DEVICE:wlan0\nGENERAL.TYPE:wifi\nGENERAL.STATE:30 (disconnected)\n").unwrap_or_default();
+            }
+            let h = sys.wifi().await.hotspot;
+            assert_eq!((h.enabled, h.active, h.password.as_deref()), (on, on, Some(p)));
+        }
+        // nor for a change: the password stays the one in the file
+        for change in [HotspotChange { enabled: Some(true), ..Default::default() }, HotspotChange { ssid: Some("Kitchen".into()), ..Default::default() }] {
+            sys.set_hotspot(&change).await?;
+        }
+        let c = calls(&root);
+        assert_eq!(secrets(&c), 0);
+        assert_eq!(c.iter().filter(|l| l.starts_with("connection modify ") && l.ends_with("wifi-sec.psk changed by hand")).count(), 2, "{c:?}");
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A password that cannot be read must not be taken for a missing one: the hub would make a
+    /// new one and lock out the phones that know the old one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_password_that_cannot_be_read_is_not_replaced() -> Result<()> {
+        let (sys, root) = fake_nm("unreadable");
+        std::fs::write(root.join("profile"), PROFILE_ON).unwrap_or_default();
+        std::fs::write(root.join("connections"), "smhub-hotspot:802-11-wireless:yes\n").unwrap_or_default();
+        std::fs::write(root.join("no-secrets"), "").unwrap_or_default();
+        let writes = |c: &[String]| c.iter().filter(|l| l.starts_with("connection modify") || l.starts_with("connection add") || l.starts_with("connection up")).count();
+        // no key file and no answer: not known, and no change without a password of its own
+        let h = sys.wifi().await.hotspot;
+        assert_eq!((h.enabled, h.password), (true, None));
+        for change in [HotspotChange { enabled: Some(false), ..Default::default() }, HotspotChange { ssid: Some("Kitchen".into()), ..Default::default() }] {
+            let e = sys.set_hotspot(&change).await.err();
+            assert_eq!(e.as_ref().map(Error::code), Some("unavailable"));
+        }
+        assert_eq!(writes(&calls(&root)), 0);
+        // a change that brings one goes through
+        sys.set_hotspot(&HotspotChange { password: Some("a new one".into()), ..Default::default() }).await?;
+        assert!(calls(&root).iter().any(|l| l.starts_with("connection modify ") && l.ends_with("wifi-sec.psk a new one")));
+        // NetworkManager answers again: nothing was kept from the time it did not
+        std::fs::remove_file(root.join("no-secrets")).unwrap_or_default();
+        sys.set_hotspot(&HotspotChange { ssid: Some("Kitchen".into()), ..Default::default() }).await?;
+        assert!(calls(&root).iter().any(|l| l.contains(" 802-11-wireless.ssid Kitchen ") && l.ends_with("wifi-sec.psk k7mq-3xtd-p9wa")));
+        // it answers without the password and without an error, as it does now and then: no more
+        // known than before, and not kept
+        std::fs::write(root.join("profile"), PROFILE_ON.replace("k7mq-3xtd-p9wa", "")).unwrap_or_default();
+        assert_eq!(sys.wifi().await.hotspot.password, None);
+        let _ = calls(&root);
+        assert_eq!(sys.set_hotspot(&HotspotChange { enabled: Some(false), ..Default::default() }).await.err().as_ref().map(Error::code), Some("unavailable"));
+        assert_eq!(writes(&calls(&root)), 0);
+        std::fs::write(root.join("profile"), PROFILE_ON).unwrap_or_default();
+        assert_eq!(sys.wifi().await.hotspot.password.as_deref(), Some("k7mq-3xtd-p9wa"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// Only nmcli's own "no such connection profile" means that there is none. After any other
+    /// failure a change must not add a second hotspot beside the one that is there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_profile_that_cannot_be_read_is_not_a_missing_one() -> Result<()> {
+        let (sys, root) = fake_nm("show-fails");
+        let writes = |c: &[String]| c.iter().filter(|l| !l.contains(" show")).cloned().collect::<Vec<_>>();
+        std::fs::write(root.join("profile"), PROFILE_ON).unwrap_or_default();
+        key_file(&root, "k7mq-3xtd-p9wa");
+        // 1: no connection to NetworkManager, 3: nmcli's own time limit, 8: it does not run
+        for code in ["1", "3", "8"] {
+            std::fs::write(root.join("show-fails"), code).unwrap_or_default();
+            for change in [
+                HotspotChange { enabled: Some(true), ..Default::default() },
+                HotspotChange { enabled: Some(false), ..Default::default() },
+                HotspotChange { ssid: Some("Kitchen".into()), password: Some("a new one".into()), ..Default::default() },
+            ] {
+                let e = sys.set_hotspot(&change).await.err();
+                assert_eq!(e.as_ref().map(Error::code), Some("unavailable"));
+                assert!(e.is_some_and(|e| e.message().contains("nothing was changed") && e.message().contains("NMClient")));
+            }
+        }
+        assert_eq!(writes(&calls(&root)), Vec::<String>::new());
+        // it answers again: the profile that is there is changed, its password kept
+        std::fs::remove_file(root.join("show-fails")).unwrap_or_default();
+        sys.set_hotspot(&HotspotChange { ssid: Some("Kitchen".into()), ..Default::default() }).await?;
+        let c = writes(&calls(&root));
+        assert!(c.iter().any(|l| l.starts_with("connection modify smhub-hotspot ") && l.ends_with("wifi-sec.psk k7mq-3xtd-p9wa")), "{c:?}");
+        assert!(!c.iter().any(|l| l.starts_with("connection add ")), "{c:?}");
+        // and when there really is none, one is made
+        std::fs::remove_file(root.join("profile")).unwrap_or_default();
+        sys.set_hotspot(&HotspotChange { enabled: Some(true), ..Default::default() }).await?;
+        assert!(writes(&calls(&root)).iter().any(|l| l.starts_with("connection add ")));
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
@@ -1325,7 +1554,7 @@ exit 0
         let _ = std::fs::remove_file(root.join("profile"));
         let _ = std::fs::remove_file(root.join("devices"));
         sys.set_hotspot(&HotspotChange { enabled: Some(false), ..Default::default() }).await?;
-        assert_eq!(calls(&root), ["-s -t -f 802-11-wireless.ssid,802-11-wireless-security.psk,connection.autoconnect connection show smhub-hotspot"]);
+        assert_eq!(calls(&root), ["-t -f 802-11-wireless.ssid,connection.autoconnect connection show smhub-hotspot"]);
         // a bad password changes nothing
         assert!(sys.set_hotspot(&HotspotChange { password: Some("short".into()), ..Default::default() }).await.is_err());
         assert!(calls(&root).is_empty());

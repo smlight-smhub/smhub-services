@@ -276,7 +276,9 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   inotify; network changes come from one `nmcli monitor` process (D24); sockets
   are event-driven; a terminal is read when the kernel says there is data. Work
   that repeats, such as the live metrics every 3 s, runs only while a page
-  shows it.
+  shows it. A read that follows a change must not cause the next one: while
+  publishing after NetworkManager's reports tells nothing new, the wait before
+  the next time doubles, from 0.8 s up to 30 s.
 - **Why:** bounded memory (2), no wake-ups while idle (3), predictable behaviour
   under load (1).
 
@@ -575,7 +577,16 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
     neither with a space at either end.
   - The password is shown (`hotspot.password` in `GET /wifi`), unlike every
     other secret (D8): it is there to be read out to phones, like the label on
-    a router, and whoever can read the `wifi` resource can also change it.
+    a router, and whoever can read the `wifi` resource can also change it. The
+    daemon reads it from NetworkManager's key file, not with `nmcli -s`:
+    NetworkManager reports the profile as changed after every such read, and
+    the daemon, which follows these reports, then read again without end. A
+    password that cannot be read is not taken for a missing one: a change is
+    then refused unless it brings a password, as a new one would lock out every
+    phone that knows the old one. An empty answer counts as not read, because
+    NetworkManager gives one now and then for a profile that has a password. In
+    the same way only nmcli's "no such connection profile" means that there is
+    no hotspot yet; after any other failure nothing is changed.
   - `System.features.hotspot` is true only when everything it needs is there:
     `nmcli` lists `wlan0` as a Wi-Fi device, the driver can be an access point
     (`nmcli -g WIFI-PROPERTIES.AP device show wlan0` prints `yes`),

@@ -56,6 +56,9 @@ pub struct Sys {
     live_details: std::sync::atomic::AtomicBool,
     services_cache: Mutex<Option<(std::time::Instant, services::Snapshot)>>,
     updates_cache: Mutex<Option<updates::Cached>>,
+    /// The hotspot's password, kept only when it had to be asked from NetworkManager (see
+    /// `hotspot_psk` in `network.rs`).
+    hotspot_psk: Mutex<Option<String>>,
 }
 
 impl Sys {
@@ -78,6 +81,7 @@ impl Sys {
             live_details: std::sync::atomic::AtomicBool::new(false),
             services_cache: Mutex::new(None),
             updates_cache: Mutex::new(None),
+            hotspot_psk: Mutex::new(None),
         };
         sys.eeprom = system::read_eeprom(&sys);
         sys.model = hardware::lookup(sys.eeprom.as_ref().map(|e| e.model.as_str()));

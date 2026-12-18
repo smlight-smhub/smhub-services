@@ -203,16 +203,22 @@ impl Hub {
         lock(&self.subscribers).get(r).copied().unwrap_or(0) > 0
     }
 
-    /// Send a resource's state to its subscribers. Nothing is computed when nobody listens.
-    pub async fn publish(self: &Arc<Self>, r: &'static str) {
+    /// Send a resource's state to its subscribers, and tell what was sent. Nothing is computed
+    /// when nobody listens.
+    pub async fn publish(self: &Arc<Self>, r: &'static str) -> Option<Arc<Value>> {
         if !self.has_subscribers(r) {
-            return;
+            return None;
         }
         match crate::resources::state(self, r).await {
             Ok(v) => {
-                let _ = self.bus.send(BusEvent::State(r, Arc::new(v)));
+                let v = Arc::new(v);
+                let _ = self.bus.send(BusEvent::State(r, Arc::clone(&v)));
+                Some(v)
             }
-            Err(e) => tracing::warn!("state of {r}: {e}"),
+            Err(e) => {
+                tracing::warn!("state of {r}: {e}");
+                None
+            }
         }
     }
 

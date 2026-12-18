@@ -1,3 +1,11 @@
+## v2.1.1-1
+_released on 20261218, development channel_
+
+Two faults of 2.1.0 around the Wi-Fi hotspot. They could show only on a hub whose OS can run a hotspot, which no released OS can.
+
+* Wi-Fi: on a hub with a hotspot, an open Network, Wi-Fi or VPN page no longer keeps the processor busy
+* Wi-Fi: saving the hotspot's settings no longer gives it a new password when NetworkManager does not tell the one it has; the change is refused instead
+
 ## v2.1.0-1
 _released on 20261218, development channel_
 

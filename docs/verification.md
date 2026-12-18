@@ -1,7 +1,7 @@
 # Verification
 
-How `smhub-services` and `smhub-ui` 2 (version 2.1.0, package version
-2.1.0-1) are checked, and what holds today: the checks,
+How `smhub-services` and `smhub-ui` 2 (version 2.1.1, package version
+2.1.1-1) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -332,6 +332,26 @@ page still describes 2.0.3-1 where it names a version.
 | ... sign-in turned on in 2.0.4 with the factory account chosen | the account is active again and signs in |
 | ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
 
+
+### 2.1.1: the hotspot
+
+2.1.0 with four changes to the Wi-Fi hotspot. Checked on the development hub
+with a test build of the OS that can run a hotspot; no released OS can. The
+hotspot was on and one phone had joined it.
+
+| Check | Result |
+|---|---|
+| The Wi-Fi page open for 30 s, 2.1.0 | processor 69.9 % busy, 405 new processes |
+| The same, 2.1.1 | 2.1 % busy, no new process; 1.7 % with no page open; the password is on the page each time |
+| `opkg install` of 2.1.1-1 | exit 0; the phone stayed joined; services as before |
+| Hotspot switched off and on five times through the API | each time off and on air as asked, always with the same password |
+| `api_write_test.py`, all 16 steps | 123 checks, 0 failed |
+| Browser tests against the hub's own UI | 154 passed, 4 skipped; one test failed in both sizes, because it looks for the list of networks, which the page hides while the hotspot is on; with the hotspot off it passes |
+| The hub after it | configuration files, services, settings and 23 API reads as before |
+
+Not checked: 2.1.1 on a hub with OS 1.0.2, on which the changed code is not
+reached beyond reading the saved networks; a hub with a failing NetworkManager,
+which is covered by tests in the code only.
 
 ### 2.1.0: install as an app, live traffic, memory and CPU by app, the boot record
 
