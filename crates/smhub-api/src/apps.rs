@@ -2,6 +2,7 @@
 //! database rows the old backend used, and the apps' config files (reference §1.6, §3).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use smhub_model::{Error, Result};
@@ -90,12 +91,19 @@ fn int_of(v: Option<&Value>) -> Option<i64> {
     v.and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
 }
 
+/// How long to wait for opkg to finish writing its list of installed packages.
+pub const OPKG_WRITES: Duration = Duration::from_secs(10);
+
 /// Bring the database rows in line with the installed packages (old startup steps 4.1–4.7).
-/// With `only`, just that package. Skipped when nothing changed since the last run.
-pub async fn sync(hub: &AppState, only: Option<String>) -> Result<()> {
+/// With `only`, just that package. Skipped when nothing changed since the last run. Answers the
+/// installed packages it worked with; while opkg's list is not known, nothing is changed.
+pub async fn sync(hub: &AppState, only: Option<String>) -> Result<BTreeMap<String, String>> {
     let sys = hub.sys.clone();
+    let Some(installed) = sys.installed_packages_known(OPKG_WRITES).await else {
+        return Err(Error::Unavailable("opkg's list of installed packages is not complete".into()));
+    };
+    let seen = installed.clone();
     let packages = sys.packages();
-    let installed = sys.installed_packages();
     let mut schemas: BTreeMap<String, Value> = BTreeMap::new();
     for p in installed.keys() {
         if let Some(s) = sys.package_schema(p) {
@@ -247,7 +255,7 @@ pub async fn sync(hub: &AppState, only: Option<String>) -> Result<()> {
             tracing::warn!("{name}: could not correct serial_port in its config file: {e}");
         }
     }
-    Ok(())
+    Ok(seen)
 }
 
 /// At start: give back the apps' settings files that 2.0.3 left to root when it saved them, so the
@@ -1047,6 +1055,85 @@ mod tests {
     /// Write an executable shell script.
     fn script(path: &std::path::Path, text: &str) -> Result<()> {
         crate::testing::script(path, &format!("#!/bin/sh\n{text}\n"))?;
+        Ok(())
+    }
+
+    const STATUS: &str = "var/lib/opkg/status";
+
+    /// Whether the database calls zigbee2mqtt installed, and whether it has its HTTPS entry.
+    async fn z2m(root: &std::path::Path, hub: &AppState) -> (bool, bool) {
+        let rows = hub.store.run(|db| db.apps()).await.unwrap_or_default();
+        let conf = std::fs::read_dir(root.join("opt/smhub-services/config/stunnel.conf.d")).into_iter().flatten().flatten();
+        (rows.iter().any(|r| r.key == "zigbee2mqtt" && r.installed), conf.into_iter().any(|e| e.file_name() == "app-zigbee2mqtt.conf"))
+    }
+
+    /// A hub with zigbee2mqtt from a feed, and opkg's whole list.
+    fn hub_before_an_update(tag: &str) -> Result<(std::path::PathBuf, AppState, String)> {
+        let pkgs = [("smhub-services", json!({})), ("zigbee2mqtt", json!({ "system": { "iframe_port": { "default": 8080 } } }))];
+        let (root, hub) = hub_with(tag, &pkgs)?;
+        for d in ["var/lib/opkg/lists", "etc/opkg", "opt/smhub-services/config/stunnel.conf.d"] {
+            std::fs::create_dir_all(root.join(d))?;
+        }
+        std::fs::write(root.join("etc/opkg/smlight.conf"), "src/gz core https://example.com/core\n")?;
+        std::fs::write(root.join("var/lib/opkg/lists/core"), "Package: smhub-services\nVersion: 1.0.0-1\n\nPackage: zigbee2mqtt\nVersion: 1.0.0-1\n\n")?;
+        std::fs::write(root.join("var/lib/opkg/info/smhub-services.control"), "")?;
+        let status = std::fs::read_to_string(root.join(STATUS))?;
+        Ok((root, hub, status))
+    }
+
+    /// An update starts the daemon while opkg still runs. Whatever the list looks like in that
+    /// moment, the apps and their HTTPS entries stay, and the whole list is waited for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_while_opkg_writes_its_list_keeps_the_apps() -> Result<()> {
+        let (root, hub, status) = hub_before_an_update("opkg-writes")?;
+        let _ = crate::watchers::start_apps(&hub).await;
+        assert_eq!(z2m(&root, &hub).await, (true, true), "before");
+        let own = status.split_inclusive("\n\n").next().unwrap_or_default();
+        let other = status.split_inclusive("\n\n").nth(1).unwrap_or_default();
+        for (what, text) in [("empty", ""), ("cut off", &own[..own.len() - 5]), ("without smhub-services", other)] {
+            std::fs::write(root.join(STATUS), text)?;
+            let h = hub.clone();
+            let start = tokio::spawn(async move { crate::watchers::start_apps(&h).await });
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(z2m(&root, &hub).await, (true, true), "{what}: nothing is changed");
+            std::fs::write(root.join(STATUS), &status)?;
+            assert!(start.await.is_ok());
+            assert_eq!(z2m(&root, &hub).await, (true, true), "{what}: after it");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A list that looks whole but is not the last word is put right by what opkg writes next,
+    /// also when that comes before the daemon has finished starting.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_list_read_too_early_is_read_again() -> Result<()> {
+        for late in [false, true] {
+            let (root, hub, status) = hub_before_an_update(if late { "opkg-late" } else { "opkg-early" })?;
+            std::fs::write(root.join(STATUS), status.split_inclusive("\n\n").next().unwrap_or_default())?;
+            let packages = crate::watchers::start_apps(&hub).await;
+            assert_eq!(z2m(&root, &hub).await, (false, false));
+            if !late {
+                std::fs::write(root.join(STATUS), &status)?;
+            }
+            crate::watchers::start(&hub, packages);
+            if late {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                std::fs::write(root.join(STATUS), &status)?;
+            }
+            let mut is = (false, false);
+            for _ in 0..80 {
+                is = z2m(&root, &hub).await;
+                if is == (true, true) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(is, (true, true), "written {}", if late { "after the start" } else { "during the start" });
+            let _ = std::fs::remove_dir_all(&root);
+        }
         Ok(())
     }
 

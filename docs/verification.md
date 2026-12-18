@@ -1,7 +1,7 @@
 # Verification
 
-How `smhub-services` and `smhub-ui` 2 (version 2.2.0, package version
-2.2.0-1) are checked, and what holds today: the checks,
+How `smhub-services` and `smhub-ui` 2 (version 2.2.1, package version
+2.2.1-1) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -55,6 +55,14 @@ Run as root on the hub; each puts back what it changes.
 | `tests/hub/measure.sh` | smhubd's memory, threads, idle CPU and request times against the targets in [vision.md](vision.md#targets) |
 | `tests/hub/compare.sh`, `compare_run.sh`, `boot_timing.sh` | the same measurements for 1.x and 2.0 on one hub, and restart timing from another machine ([report](report/index.html)) |
 | `tests/hub/cpu_sample.py` | the hub's CPU once a second, with short-lived commands counted |
+
+After every update on a hub, also these two, because the Apps page reads opkg
+itself and looks right even when they are wrong:
+
+- `sqlite3 /opt/smhub-services/config/backend.db "select \"key\" from apps where installed=1"`
+  names the installed apps that a feed knows;
+- `/opt/smhub-services/config/stunnel.conf.d` has an entry for each installed app
+  with a web page.
 
 ### Not built
 
@@ -332,6 +340,53 @@ page still describes 2.0.3-1 where it names a version.
 | ... sign-in turned on in 2.0.4 with the factory account chosen | the account is active again and signs in |
 | ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
 
+
+### 2.2.1: opkg's list read while opkg writes it
+
+An update starts the daemon while opkg still runs, and opkg rewrites its list of
+installed packages in place at the end. On a calm hub that is 63 to 84 ms after
+the daemon is ready (80 to 548 ms with a busy processor), in the moment the
+daemon reads the list. An app that is lost has no HTTPS page, no settings page
+and no line on the Services page; it keeps running.
+
+The service was started with a list that cannot be true, which was made whole
+right after it had been read. 8 apps and 2 HTTPS entries are right:
+
+| List at the start | 2.2.0, 12 s after the list is whole | 2.2.1 |
+|---|---|---|
+| Empty | 0 apps, 0 entries | 8 and 2, also while the list is empty |
+| Cut off in the middle | 5 and 1 | 8 and 2, also while it is cut off |
+| Without `smhub-services` | 7 and 2 | 8 and 2, also while it is incomplete |
+
+2.2.0 stayed like that in 10 of 10 runs until the service was started again;
+2.2.1 lost nothing in 9 of 9. When the list became whole about a second later,
+after the daemon had begun to watch it, 2.2.0 put itself right within 5 s.
+
+| Check | Result |
+|---|---|
+| 31 installs of 2.2.0-1 over itself, 8 of them with a busy processor | nothing lost: the moment is short |
+| The same 31 installs with 2.2.1-1 | nothing lost |
+| A hub left with 0 apps and 0 entries on 2.2.0-1, then updated to 2.2.1-1 | 8 apps and 2 entries again |
+
+The fault was first seen on a second hub, after its update from 2.1.0-1 to
+2.1.1-1. Not checked: other orders of the two packages in one command.
+
+### 2.2.1: the complete check before the release
+
+The released packages, on the development hub with OS 1.0.2.
+
+| Check | Result |
+|---|---|
+| Rust tests, lints | 244 passed; no warnings |
+| Types, 30 languages, colour tones | pass |
+| `opkg install` of 2.2.1-1 over 2.2.0-1, no `--force` | exit 0 |
+| `api_write_test.py`, all 16 steps | 126 checks, 0 failed |
+| `hardware_test.py` | 34 checks, 0 failed |
+| Browser tests against the hub's own UI | 158 passed, 14 skipped, none failed, 9.1 minutes |
+| `clickthrough.mjs`, 18 steps with real clicks | 73 checks, 0 failed; the hub answers 93 s after "Restart" on the page |
+| Back to 2.2.0-1 | exit 0; settings, services and files as before |
+
+What 2.2.0's check leaves out was left out here too.
 
 ### 2.2.0: the complete check before the release
 

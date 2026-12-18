@@ -1,3 +1,8 @@
+## v2.2.1-1
+_released on 20261219, development channel_
+
+* No change; released together with smhub-services 2.2.1
+
 ## v2.2.0-1
 _released on 20261218, development channel_
 

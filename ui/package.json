@@ -1,6 +1,6 @@
 {
   "name": "smhub-ui",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "description": "The SMHUB web UI (API v2)",

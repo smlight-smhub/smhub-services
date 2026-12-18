@@ -25,7 +25,32 @@ const NM_GREETING: &str = "NetworkManager is running";
 /// The longest this gets while publishing tells nothing new (see [`Quiet`]).
 const NM_QUIET_MAX: Duration = Duration::from_secs(30);
 
-pub fn start(hub: &AppState) {
+/// opkg's files under watch, and the installed packages the apps were brought in line with.
+pub struct Packages {
+    changes: tokio::sync::mpsc::Receiver<()>,
+    seen: BTreeMap<String, String>,
+}
+
+/// At start: bring the apps in line with opkg's list. The watch comes first: an update starts
+/// this daemon from the package's own script, while opkg still runs, and opkg writes its list
+/// after that. What it writes from here on is compared with what was read here.
+pub async fn start_apps(hub: &AppState) -> Packages {
+    let dirs = vec![hub.sys.p("/var/lib/opkg"), hub.sys.p(smhub_sys::packages::LISTS)];
+    let changes = smhub_sys::watch::watch(dirs, smhub_sys::watch::changes());
+    let seen = match crate::apps::sync(hub, None).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("app sync: {e}");
+            BTreeMap::new()
+        }
+    };
+    if let Err(e) = crate::apps::sync_stunnel(hub).await {
+        tracing::warn!("stunnel: {e}");
+    }
+    Packages { changes, seen }
+}
+
+pub fn start(hub: &AppState, packages: Packages) {
     let h = Arc::clone(hub);
     tokio::spawn(async move {
         let dirs: Vec<PathBuf> = ["started", "starting", "stopping", "inactive", "failed", "daemons"]
@@ -47,15 +72,14 @@ pub fn start(hub: &AppState) {
     });
     let h = Arc::clone(hub);
     tokio::spawn(async move {
-        let dirs = vec![h.sys.p("/var/lib/opkg"), h.sys.p(smhub_sys::packages::LISTS)];
-        let mut rx = smhub_sys::watch::watch(dirs, smhub_sys::watch::changes());
         // installed packages and versions as last seen: a change made outside the UI (opkg over
         // SSH) gets the same post-install step as one made through it
-        let mut seen = h.sys.installed_packages();
+        let Packages { changes: mut rx, mut seen } = packages;
         while rx.recv().await.is_some() {
             tokio::time::sleep(Duration::from_secs(2)).await;
             while rx.try_recv().is_ok() {}
-            let now = h.sys.installed_packages();
+            // not known: opkg is writing its list, and its next change comes here too
+            let Some(now) = h.sys.installed_packages_known(crate::apps::OPKG_WRITES).await else { continue };
             let ops = h.operations();
             let app_op = ops.iter().any(|o| o.state == "running" && o.kind.starts_with("app"));
             let exclusive = ops.iter().any(|o| o.state == "running" && (o.kind == "os_update" || o.kind.ends_with("_restore")));

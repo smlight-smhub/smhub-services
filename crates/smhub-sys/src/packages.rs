@@ -14,6 +14,8 @@ use crate::Sys;
 pub const LISTS: &str = "/var/lib/opkg/lists";
 pub const STATUS: &str = "/var/lib/opkg/status";
 pub const INFO: &str = "/var/lib/opkg/info";
+/// This daemon's own package.
+const OWN: &str = "smhub-services";
 pub const FLAGS: &str = "/opt/share/services";
 pub const OPKG_LOG: &str = "/var/log/opkg.log";
 pub const OPKG_CONF: &str = "/etc/opkg.conf";
@@ -162,6 +164,33 @@ impl Sys {
     /// Installed packages and versions.
     pub fn installed_packages(&self) -> BTreeMap<String, String> {
         std::fs::read_to_string(self.p(STATUS)).map(|t| parse_status(&t)).unwrap_or_default()
+    }
+
+    /// The installed packages, for work that acts on the list; `None`: not known.
+    ///
+    /// opkg rewrites its file in place when it ends, and an update starts this daemon before
+    /// that. A list that cannot be true (see [`Self::list_is_whole`]) is read again for up to
+    /// `limit`, and is never taken for "nothing is installed". A machine without opkg has no file
+    /// and no packages.
+    pub async fn installed_packages_known(&self, limit: Duration) -> Option<BTreeMap<String, String>> {
+        let until = tokio::time::Instant::now() + limit;
+        loop {
+            match std::fs::read_to_string(self.p(STATUS)) {
+                Ok(t) if self.list_is_whole(&t) => return Some(parse_status(&t)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+                _ => {}
+            }
+            if tokio::time::Instant::now() >= until {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Whether opkg has finished writing this list: every entry ends with an empty line, and the
+    /// daemon's own package is in it where the daemon is installed as one.
+    fn list_is_whole(&self, text: &str) -> bool {
+        text.ends_with("\n\n") && (!self.p(&format!("{INFO}/{OWN}.control")).exists() || parse_status(text).contains_key(OWN))
     }
 
     /// Every package of every feed list, newest version per name, with the installed version.
@@ -436,6 +465,37 @@ const DEV_LINE: &str = "src/gz smhub_dev https://pkg.smlight.tech/dev";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Empty, cut off, or without the daemon's own package: not known, and read again until opkg
+    /// has finished. No file at all is a machine without opkg.
+    #[tokio::test]
+    async fn a_list_that_cannot_be_true_is_not_known() {
+        let root = std::env::temp_dir().join(format!("smhub-known-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sys = std::sync::Arc::new(Sys::new(&root, None));
+        let short = Duration::from_millis(150);
+        assert_eq!(sys.installed_packages_known(short).await, Some(BTreeMap::new()), "no opkg");
+        std::fs::create_dir_all(root.join("var/lib/opkg/info")).unwrap_or_default();
+        let entry = |n: &str| format!("Package: {n}\nVersion: 1\nStatus: install ok installed\nArchitecture: riscv64\n\n");
+        let whole = entry("a") + &entry(OWN) + &entry("z");
+        let status = root.join(STATUS.trim_start_matches('/'));
+        let write = |t: &str| std::fs::write(&status, t).unwrap_or_default();
+        // not a hub: a list without the daemon's package can be true
+        write(&entry("a"));
+        assert_eq!(sys.installed_packages_known(short).await.map(|p| p.len()), Some(1));
+        std::fs::write(root.join(format!("{INFO}/{OWN}.control").trim_start_matches('/')), "").unwrap_or_default();
+        let cut_in_the_last = &whole[..whole.len() - 20];
+        for (what, text) in [("empty", ""), ("cut off", cut_in_the_last), ("without the daemon's package", entry("a").as_str())] {
+            write(text);
+            assert_eq!(sys.installed_packages_known(short).await, None, "{what}");
+            let s = std::sync::Arc::clone(&sys);
+            let wait = tokio::spawn(async move { s.installed_packages_known(Duration::from_secs(10)).await });
+            tokio::time::sleep(short).await;
+            write(&whole);
+            assert_eq!(wait.await.ok().flatten().map(|p| p.len()), Some(3), "{what}, then written");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn versions() {

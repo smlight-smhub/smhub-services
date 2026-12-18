@@ -1,3 +1,8 @@
+## v2.2.1-1
+_released on 20261219, development channel_
+
+* After an update the hub could treat its apps as not installed, and an app's secure (https) page could stop working, until the next restart. Fixed. Installing this version also puts a hub right that is in this state
+
 ## v2.2.0-1
 _released on 20261218, development channel_
 
