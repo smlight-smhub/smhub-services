@@ -170,14 +170,15 @@ impl Sys {
     ///
     /// opkg rewrites its file in place when it ends, and an update starts this daemon before
     /// that. A list that cannot be true (see [`Self::list_is_whole`]) is read again for up to
-    /// `limit`, and is never taken for "nothing is installed". A machine without opkg has no file
-    /// and no packages.
+    /// `limit`, and is never taken for "nothing is installed". Nor is a missing one, where the
+    /// daemon is installed as a package; elsewhere, as on a development machine, no file means no
+    /// packages.
     pub async fn installed_packages_known(&self, limit: Duration) -> Option<BTreeMap<String, String>> {
         let until = tokio::time::Instant::now() + limit;
         loop {
             match std::fs::read_to_string(self.p(STATUS)) {
                 Ok(t) if self.list_is_whole(&t) => return Some(parse_status(&t)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !self.is_a_package() => return Some(BTreeMap::new()),
                 _ => {}
             }
             if tokio::time::Instant::now() >= until {
@@ -190,7 +191,12 @@ impl Sys {
     /// Whether opkg has finished writing this list: every entry ends with an empty line, and the
     /// daemon's own package is in it where the daemon is installed as one.
     fn list_is_whole(&self, text: &str) -> bool {
-        text.ends_with("\n\n") && (!self.p(&format!("{INFO}/{OWN}.control")).exists() || parse_status(text).contains_key(OWN))
+        text.ends_with("\n\n") && (!self.is_a_package() || parse_status(text).contains_key(OWN))
+    }
+
+    /// Whether this daemon was installed by opkg, as on every hub.
+    fn is_a_package(&self) -> bool {
+        self.p(&format!("{INFO}/{OWN}.control")).exists()
     }
 
     /// Every package of every feed list, newest version per name, with the installed version.
@@ -474,8 +480,8 @@ const DEV_LINE: &str = "src/gz smhub_dev https://pkg.smlight.tech/dev";
 mod tests {
     use super::*;
 
-    /// Empty, cut off, or without the daemon's own package: not known, and read again until opkg
-    /// has finished. No file at all is a machine without opkg.
+    /// Missing, empty, cut off, or without the daemon's own package: not known, and read again
+    /// until opkg has finished. Where the daemon is no package, no file means no packages.
     #[tokio::test]
     async fn a_list_that_cannot_be_true_is_not_known() {
         let root = std::env::temp_dir().join(format!("smhub-known-{}", std::process::id()));
@@ -493,8 +499,12 @@ mod tests {
         assert_eq!(sys.installed_packages_known(short).await.map(|p| p.len()), Some(1));
         std::fs::write(root.join(format!("{INFO}/{OWN}.control").trim_start_matches('/')), "").unwrap_or_default();
         let cut_in_the_last = &whole[..whole.len() - 20];
-        for (what, text) in [("empty", ""), ("cut off", cut_in_the_last), ("without the daemon's package", entry("a").as_str())] {
-            write(text);
+        let without = entry("a");
+        for (what, text) in [("missing", None), ("empty", Some("")), ("cut off", Some(cut_in_the_last)), ("without the daemon's package", Some(without.as_str()))] {
+            match text {
+                Some(t) => write(t),
+                None => std::fs::remove_file(&status).unwrap_or_default(),
+            }
             assert_eq!(sys.installed_packages_known(short).await, None, "{what}");
             let s = std::sync::Arc::clone(&sys);
             let wait = tokio::spawn(async move { s.installed_packages_known(Duration::from_secs(10)).await });

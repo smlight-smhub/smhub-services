@@ -1,7 +1,7 @@
 # Verification
 
-How `smhub-services` and `smhub-ui` 2 (version 2.2.1, package version
-2.2.1-2) are checked, and what holds today: the checks,
+How `smhub-services` and `smhub-ui` 2 (version 2.2.2, package version
+2.2.2-1~dev1) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -340,6 +340,39 @@ page still describes 2.0.3-1 where it names a version.
 | ... sign-in turned on in 2.0.4 with the factory account chosen | the account is active again and signs in |
 | ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
 
+
+### 2.2.2-1~dev1: the check before the development channel
+
+| Check | Where | Result |
+|---|---|---|
+| Rust tests, lints, types, 30 languages, colour tones | computer | 247 passed; no warnings |
+| Browser suite | stand-ins | phone 67 and desktop 67 passed, 19 and 19 skipped; "live details are turned off and on" fails there, as a stand-in has no running programs |
+| Home after a power cut, with the limits of a made-up sensor, desktop and phone | stand-in | a line for each limit, the note is there, no errors on the page |
+| Update from 2.2.1-2 with the Apps page open, from a package feed, no `--force` | hub, OS 1.0.2 | 2.2.2-1~dev1 is offered; the page says "smhub-services updated to 2.2.2-1~dev1", then offers to load the new page; volume, mute and event sounds as before |
+| Update from 2.0.3-1 with `opkg install`, no `--force` | hub, OS 1.0.2 | exit 0; 8 apps and 2 HTTPS entries as before |
+| `api_write_test.py`, `hardware_test.py` | hub, OS 1.0.2 | 127 and 33 checks, 0 failed |
+| Home, Apps, Updates, Peripherals, ESPHome and System in a browser at both levels, and the live details | hub, OS 1.0.2 | 25 passed, 2 skipped, none failed |
+| Update from 2.2.1-2 in the same way, then Home, desktop and phone | hub, OS 1.0.3.beta1 | 56.7 °C, a line each for 95, 105 and 115 °C; the note about the last restart is there; no errors on the page |
+| `opkg compare-versions` | both hubs | 2.2.1-2 < 2.2.2-1~dev1 < 2.2.2-1~dev2 < 2.2.2-1 |
+
+Not checked: a click on the note on a hub (its request is), Nano hubs. Known: on
+OS 1.0.3.beta1 an EFR32 radio cannot be flashed, as the flasher's libraries lack a
+file that OS 1.0.2 brought; the next version adds it.
+
+### Home: the temperature's limits, and the note about a restart
+
+Against a stand-in hub on a computer, with a made-up thermal zone as the next OS
+has it (passive at 95 and 105 °C, critical at 115 °C) and a daemon that was killed
+and started again in another boot.
+
+| Check | Result |
+|---|---|
+| Rust tests, lints | 243 passed; no warnings |
+| The limits with live details on | three dashed lines 10 px apart in a chart of the size of the others, their values below; light, dark, phone, large text, Fahrenheit |
+| The limits with live details off, or on an OS without the sensor | none in the API, none on the page |
+| After a power cut | "Everything is running", with the note "The hub started again at ..."; a click says what it may have been, and the note is gone in every browser, also after the daemon starts again |
+| The next power cut | has a note of its own; a restart that was asked for has none |
+| Browser suite, phone and desktop | 134 passed, 38 skipped; "live details are turned off and on" fails on the stand-in with and without these changes, as it has no services whose programs could be listed |
 
 ### 2.2.1: opkg's list read while opkg writes it
 

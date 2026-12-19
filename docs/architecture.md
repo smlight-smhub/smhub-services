@@ -163,7 +163,7 @@ connections only there.
 | `network`, `wifi`, `vpn`, `lte` | interfaces and Ethernet, Wi-Fi connections and scans, the hotspot (D61), the WireGuard tunnel, the modem |
 | `radios` | the radios of this model, their firmware and flashing |
 | `updates` | OS releases, the release channel, installing an OS update |
-| `metrics` | CPU, the processor's temperature where the OS has its sensor, memory, storage, load, uptime; with "Live app and network details" on (D62), traffic per interface, and memory and CPU per service |
+| `metrics` | CPU, the processor's temperature where the OS has its sensor (with live details on also the limits the OS has for it, from the trip points of its thermal zone), memory, storage, load, uptime; with "Live app and network details" on (D62), traffic per interface, and memory and CPU per service |
 | `operations` | work that takes time, and its progress |
 | `hardware`, `audio`, `ir`, `ups` | the buzzer, the light ring, the LEDs and the buttons; the speaker; infrared; the UPS board ([peripherals.md](peripherals.md)) |
 | `settings/…` | hub name and time zone, the time zone list, the MQTT broker and its users, USB, SSH and its keys, the serial bridge, ESPHome, backups, hardware |
@@ -276,7 +276,10 @@ A panic inside a handler ends that request only (D44).
   signal, or the API was asked to restart or power off). A boot ends when the
   next one adds its row; it ended unexpectedly when it was not planned. The
   `system` resource shows a summary kept in memory, built at start and after
-  each heartbeat.
+  each heartbeat. Home tells such a restart for a day, as news and not as a
+  fault: it may have been a power cut or a fault of the hub, and the hub cannot
+  tell which. The note goes in every browser once somebody has opened it (the
+  setting `restart_seen` holds that boot's row).
 - **One small file in RAM:** `/run/smhubd-update-pending` holds the OS
   version `rauc install` wrote, until the hub restarts (`/run` is emptied
   then). A restart of the daemon keeps it: the updates resource reports it as
@@ -573,11 +576,14 @@ before it. The package version follows the convention of Debian and opkg, where
   the program's: the page compares it before and after an update of the hub to
   say whether it worked, also between two builds of one version.
 - The changelogs carry the package version because SMLIGHT's package builder
-  checks that the top changelog entry matches `Version` in `control`. It does
-  not publish a package whose version contains `~dev`.
+  checks that the top changelog entry matches `Version` in `control`.
+- A package for the development channel alone has `~dev` and a number after the
+  package revision: `2.2.2-1~dev1`, then `2.2.2-1~dev2`, and `2.2.2-1` for
+  everybody. It sorts before `2.2.2-1` and after every 2.2.1. It has no tag and
+  no GitHub release, and the package builder builds it without releasing it.
 - A version in a dependency ends in `~` when test versions must satisfy it:
-  `smhub-ui` requires `smhub-services (>= 2.2.0~)`, which `2.2.0~beta.1-1`
-  meets and 2.1.0 does not. Without the `~`, opkg looks for `2.2.0-1` or later
+  `smhub-ui` requires `smhub-services (>= 2.2.2~)`, which `2.2.2-1~dev1`
+  meets and 2.2.1 does not. Without the `~`, opkg looks for `2.2.2` or later
   and refuses the test version. It must be the version the UI is made for: opkg
   otherwise updates the UI alone on a hub whose OS is too old for the daemon
   (D64).

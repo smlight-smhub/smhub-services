@@ -252,6 +252,8 @@
   },
   "hero.crashed": "{name} 意外停止",
   "hero.noInternet": "没有互联网连接",
+  "hero.restarted": "集线器于 {time} 重新启动",
+  "hero.restartedText": "可能是电源短暂中断，也可能是集线器自行重启。集线器无法区分这两种情况。",
   "hero.storageFull": "存储空间已用 {percent}",
   "hero.sdFull": "SD 卡已用 {percent}",
   "hero.osUpdate": "有可用的网关更新：{version}",
@@ -279,6 +281,7 @@
   "dash.system": "本网关",
   "dash.cpu": "处理器",
   "dash.cpuTemperature": "温度：{value}",
+  "dash.temperatureLimits": "限值",
   "dash.memory": "内存",
   "dash.load": "平均负载",
   "dash.swap": "交换空间",
@@ -1036,7 +1039,6 @@
   "sys.unexpected": {
     "other": "意外 {count} 次"
   },
-  "sys.restartedUnexpectedly": "集线器于 {time} 意外重启",
   "terminal.subtitle": "以设备用户身份在网关上使用命令行。",
   "terminal.connected": "已连接",
   "terminal.connecting": "正在连接",

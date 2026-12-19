@@ -42,6 +42,12 @@ pub async fn setup_done(State(hub): State<AppState>) -> ApiResult<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn restart_seen(State(hub): State<AppState>) -> ApiResult<StatusCode> {
+    crate::boots::seen(&hub).await?;
+    hub.publish_later(&["system"]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 pub struct PowerQuery {
     #[serde(default)]

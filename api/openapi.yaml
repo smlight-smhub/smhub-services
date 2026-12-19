@@ -99,6 +99,15 @@ paths:
         "204": { description: Recorded }
         default: { $ref: "#/components/responses/Error" }
 
+  /system/restart-seen:
+    post:
+      tags: [system]
+      summary: Somebody has seen the note about a restart that nobody asked for
+      description: Sets `Boot.unexpected_seen` for every browser, until the next such restart.
+      responses:
+        "204": { description: Recorded }
+        default: { $ref: "#/components/responses/Error" }
+
   /system/reboot:
     post:
       tags: [system]
@@ -2129,7 +2138,7 @@ components:
         This boot and the ones before it, from the boot record (one row per boot,
         the last 100). A restart of the daemon alone, such as a package update,
         is not a boot.
-      required: [ready_s, os_ready_s, uptime_longest_s, restarts_30d, unexpected_30d, last_unexpected_at]
+      required: [ready_s, os_ready_s, uptime_longest_s, restarts_30d, unexpected_30d, last_unexpected_at, unexpected_seen]
       properties:
         ready_s:
           type: [number, "null"]
@@ -2145,6 +2154,7 @@ components:
             - { $ref: "#/components/schemas/Timestamp" }
             - { type: "null" }
           description: When the hub came back from the latest unexpected end in the last 30 days
+        unexpected_seen: { type: boolean, description: Somebody has seen the note about that one (`/system/restart-seen`) }
 
     RadioSlot:
       type: object
@@ -2230,10 +2240,20 @@ components:
 
     Metrics:
       type: object
-      required: [cpu_percent, soc_temperature, load, memory, swap, uptime_s, storage, live_details, traffic, programs]
+      required: [cpu_percent, soc_temperature, soc_limits, load, memory, swap, uptime_s, storage, live_details, traffic, programs]
       properties:
         cpu_percent: { type: number }
         soc_temperature: { type: [number, "null"], description: "Temperature of the processor chip, not of the room or the case; null where the OS has no sensor for it (OS 1.0.2 and older)" }
+        soc_limits:
+          type: array
+          maxItems: 8
+          description: The limits of `soc_temperature` as the OS has them, lowest first; empty where it has no sensor, and while `live_details` is off
+          items:
+            type: object
+            required: [temperature, critical]
+            properties:
+              temperature: { type: number }
+              critical: { type: boolean, description: "At this one the OS stops the hub; at the others it only notes that the mark was passed" }
         load: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
         memory: { $ref: "#/components/schemas/Usage" }
         swap: { $ref: "#/components/schemas/Usage" }

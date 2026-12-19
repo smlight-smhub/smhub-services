@@ -252,6 +252,8 @@
   },
   "hero.crashed": "{name}が予期せず停止しました",
   "hero.noInternet": "インターネットに接続されていません",
+  "hero.restarted": "ハブは {time} に再び起動しました",
+  "hero.restartedText": "一時的に電源が切れたか、ハブが自動的に再起動しました。どちらなのかハブには判別できません。",
   "hero.storageFull": "ストレージの{percent}を使用中です",
   "hero.sdFull": "SDカードの{percent}を使用中です",
   "hero.osUpdate": "ハブのアップデート{version}を利用できます",
@@ -279,6 +281,7 @@
   "dash.system": "このハブ",
   "dash.cpu": "プロセッサ",
   "dash.cpuTemperature": "温度：{value}",
+  "dash.temperatureLimits": "しきい値",
   "dash.memory": "メモリ",
   "dash.load": "平均負荷",
   "dash.swap": "スワップ",
@@ -1036,7 +1039,6 @@
   "sys.unexpected": {
     "other": "うち予期しないもの {count} 回"
   },
-  "sys.restartedUnexpectedly": "ハブが {time} に予期せず再起動しました",
   "terminal.subtitle": "デバイスユーザーとしてハブのシェルを使用します。",
   "terminal.connected": "接続済み",
   "terminal.connecting": "接続中",

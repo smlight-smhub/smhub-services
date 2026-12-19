@@ -24,11 +24,15 @@ import {
   TriangleExclamationPoint,
   Tv,
 } from 'lucide-preact';
+import { api } from '../../api/client';
+import type { System } from '../../api/types';
 import { t } from '../../text/i18n';
 import { longDay, percent, time } from '../../text/format';
 import { appTitle } from '../../text/names';
+import { confirm } from '../../state/confirm';
 import { savePrefs, effectivePrefs, prefs } from '../../state/prefs';
-import { useLive } from '../../state/store';
+import { save } from '../../state/save';
+import { live, useLive } from '../../state/store';
 import { hubTime, system, useNow } from '../../state/system';
 import { setLiveDetails } from '../../state/metrics';
 import { runningOps, operationTitle } from '../../state/operations';
@@ -86,6 +90,17 @@ interface Attention {
   run?: () => void;
 }
 
+/** Says what the restart was. The note goes with the click, in every browser. */
+function showRestart(title: string) {
+  void save<System, void>({
+    target: live('system'),
+    optimistic: (x) => ({ ...x, boot: x.boot && { ...x.boot, unexpected_seen: true } }),
+    send: () => api.post('/system/restart-seen'),
+    accept: (_, x) => x,
+  });
+  void confirm({ title, body: t('hero.restartedText'), confirm: t('common.close'), cancel: null });
+}
+
 function useAttention(): Attention[] {
   const services = useLive('services');
   const updates = useLive('updates');
@@ -101,9 +116,11 @@ function useAttention(): Attention[] {
     out.push({ tone: 'danger', text: t('hero.crashed', { name: appName(name) }), href: sv.app ? `/apps/${sv.app}` : '/tools/services' });
   }
   if (network && network.internet === false) out.push({ tone: 'warn', text: t('hero.noInternet'), href: '/network' });
-  const unexpected = sys?.boot?.last_unexpected_at;
-  if (unexpected && now - Date.parse(unexpected) < 86_400_000) {
-    out.push({ tone: 'warn', text: t('sys.restartedUnexpectedly', { time: time(unexpected) }), href: '/settings/system' });
+  // a restart that nobody asked for, a power cut or a fault of the hub: it runs again, so this is news and no alarm
+  const restarted = sys?.boot?.last_unexpected_at;
+  if (restarted && !sys.boot?.unexpected_seen && now - Date.parse(restarted) < 86_400_000) {
+    const text = t('hero.restarted', { time: time(restarted) });
+    out.push({ tone: 'info', text, href: '/', run: () => showRestart(text) });
   }
   for (const st of metrics?.storage ?? []) {
     const used = st.total ? (st.used / st.total) * 100 : 0;

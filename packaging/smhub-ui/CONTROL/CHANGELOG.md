@@ -1,53 +1,26 @@
-## v2.2.1-2
+## v2.2.2-1~dev1
 _released on 20261219, development channel_
 
-* Released together with smhub-services 2.2.1
+Everything since 2.0.3, in one version.
 
-## v2.2.0-1
-_released on 20261218, development channel_
-
-* Peripherals → Audio on SMHUB Essential and Premium, on hubs whose OS has the sound card: volume, mute and a test sound, the hub's sounds on the speaker, and where each hub event sounds
+* Settings → ESPHome: the two Bluetooth choices were the wrong way round. "Bluetooth proxy" is now the one that Home Assistant can use; if you chose it before, choose it again
+* Install as an app: SMHUB on a phone's home screen or in a PC's app list, with its own name and icon
+* Live app and network details: a switch on Home and in Settings → General shows the network rates with small charts, and memory and CPU by app; it is off at first, and says what it costs before it turns them on
+* Home: the temperature of the processor on hubs whose OS measures it; while live details are on also its chart with the limits the OS has for it
+* Home: when the hub started again after a power cut or by itself, a short note says when. It goes away after a click
+* Peripherals → Audio on SMHUB Essential and Premium, on hubs whose OS has the sound card: volume, mute and a test sound, and where each hub event sounds
+* Network → Wi-Fi: a Hotspot section on hubs whose OS can run one: the hub's own Wi-Fi network for opening the hub without a router
+* Network: the pages show the totals and the duplex mode of each connection
+* Apps: real product names, marked community apps, the newest changes first, and the result of an update; an app's page waits until the app answers, and Zigbee2MQTT and Z-Wave JS UI follow the hub's light or dark theme
+* Apps: "Reset app" is offered only for apps that ask for it, and its dialog says what it erases
 * Apps and Updates say which hub version an update needs when this hub is older
-* Buzzer: "Playing" no longer stays on the page after Stop
-* Sliders stay where they are let go instead of jumping back for a moment, and take quick presses of the arrow keys
-* Home: the temperature of the processor, in the unit the user chose, on hubs whose OS measures it; with a small chart while live app and network details are on
-* Radios: a Restart button brings back a radio that an app cannot reach
-* Radios: says when no firmware has been published for a choice yet, as for Z-Wave today
-* Settings → ESPHome: the Bluetooth choices were the wrong way round. "Bluetooth proxy" is now the one that Home Assistant can use; if you chose it before, choose it again
-* Settings → System: no "Power off" any more, because the hub cannot switch its own power off; to turn the hub off, unplug it
-* Terminal: the line that says a session has ended is easier to read
-
-## v2.1.1-1
-_released on 20261218, development channel_
-
-* No change; released together with smhub-services 2.1.1
-
-## v2.1.0-1
-_released on 20261218, development channel_
-
-* Install as an app: the web UI has a web app manifest and icons, so a phone's home screen and a PC's app list show SMHUB with its own name and icon
-* Network: each connection shows its download and upload rate live, with a small chart; the network pages add the totals and the duplex mode
-* Performance: memory and CPU by app, next to the web interface itself and the Linux system
-* Live app and network details: a switch on Home and in Settings → General shows the network rates and the use by app; it is off at first, and says what it costs before it turns them on
-* This hub: the restarts of the last 30 days, the unexpected ones counted apart (advanced level); Home warns for a day after an unexpected restart
-* Apps: "Reset app" is offered only for apps that ask for it, and its dialog says it erases the app's settings, data and paired devices
-* Apps: real product names (Zigbee2MQTT, Node-RED, Z-Wave JS UI); installed community apps are marked; the changelog shows the two newest entries first; a homepage is a link only when it is a web address
-* Apps: an app's page inside the hub waits until the app answers; Zigbee2MQTT and Z-Wave JS UI follow the hub's light or dark theme; after updating smhub-services the page says whether the update finished
 * App settings: example values, length limits and the package's own error texts; fields that do not apply are hidden
-* Backups: before a restore the page lists the folders that will be left untouched, and again afterwards
-* Radios: choosing firmware of another kind warns that the app using the radio stops working and stays stopped
-* Updates: "Restart to finish the update" on the Updates page, Home and the menu until the hub restarts; restarting or powering off during an update, a radio flash or a restore asks first
-* Settings: three choices for root sign-in over SSH; an ESPHome key can be pasted or typed; Reset modem asks first
-* Home's system card and Settings → System list the fitted add-on modules (4G, Z-Wave, PoE)
-* Network → Wi-Fi: a Hotspot section on hubs whose OS can run one: the hub's own Wi-Fi network for opening the hub without a router, with its name, password and address
-* Backups: before the factory backup is restored, the page shows its date, its apps and the folders that will be left untouched
-
-## v2.0.4-1
-_released on 20261218, development channel_
-
-* SSH: the last key cannot be removed while password sign-in is off, and the page says why; the key check accepts only the hub's key types
-* Accounts: disabled accounts are marked
-* Radios: a flash that is still finishing after 99% says so
+* Updates: "Restart to finish the update" until the hub restarts; a restart during an update, a radio flash or a restore asks first
+* Radios: a Restart button brings back a radio that an app cannot reach; choosing firmware of another kind warns that the app stops working; the page says when no firmware has been published yet
+* Backups: before a restore the page lists the folders that stay untouched, and for the factory backup its date and its apps
+* Settings: three choices for root sign-in over SSH, a reason when the last key cannot be removed, an ESPHome key can be pasted or typed, disabled accounts are marked, Reset modem asks first
+* Settings → System: the restarts of the last 30 days (advanced level) and the fitted add-on modules (4G, Z-Wave, PoE). No "Power off" any more, because the hub cannot switch its own power off; to turn it off, unplug it
+* Sliders stay where they are let go, and take quick presses of the arrow keys
 
 ## v2.0.3-1
 _released on 20261122_

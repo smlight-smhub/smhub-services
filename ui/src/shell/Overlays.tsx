@@ -315,10 +315,12 @@ export function ConfirmHost() {
       footer={
         r && (
           <>
-            <Button autoFocus onClick={() => r.resolve(false)}>
-              {r.cancel ?? t('common.cancel')}
-            </Button>
-            <Button variant={r.tone === 'danger' ? 'danger' : 'primary'} onClick={() => r.resolve(true)}>
+            {r.cancel !== null && (
+              <Button autoFocus onClick={() => r.resolve(false)}>
+                {r.cancel ?? t('common.cancel')}
+              </Button>
+            )}
+            <Button autoFocus={r.cancel === null} variant={r.tone === 'danger' ? 'danger' : 'primary'} onClick={() => r.resolve(true)}>
               {r.confirm}
             </Button>
           </>

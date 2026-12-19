@@ -247,6 +247,37 @@ test.describe('shell', () => {
     else await expect(row).toHaveCount(0);
   });
 
+  test('the note about a restart nobody asked for is news, and goes with a click', async ({ page }) => {
+    // the hub's own answers, with such a restart an hour ago; nothing is written to the hub
+    let seen = false;
+    const restarted = new Date(Date.now() - 3_600_000).toISOString();
+    const told = <T extends { boot: object }>(x: T) => ({ ...x, boot: { ...x.boot, last_unexpected_at: restarted, unexpected_seen: seen } });
+    await page.route('**/api/v2/system/restart-seen', async (r) => {
+      seen = true;
+      await r.fulfill({ status: 204 });
+    });
+    await page.routeWebSocket(/\/ws\/v2\/events/, (ws) => {
+      const hub = ws.connectToServer();
+      hub.onMessage((m) => {
+        const msg = JSON.parse(String(m));
+        ws.send(msg.resource === 'system' && msg.data ? JSON.stringify({ ...msg, data: told(msg.data) }) : m);
+      });
+    });
+    await open(page, '/');
+    const note = page.getByRole('button', { name: /^The hub started again at / });
+    await expect(note).toBeVisible();
+    await expect(page.locator('section', { has: page.locator('#hero-title') })).not.toContainText('unexpected');
+    await checkA11y(page, '/ (with the note about a restart)');
+    await note.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('the power was off for a moment');
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toHaveCount(0);
+    expect(seen).toBe(true);
+    await dialog.getByRole('button', { name: 'Close' }).last().click();
+    await expect(dialog).toHaveCount(0);
+    await expect(note).toHaveCount(0);
+  });
+
   test('the processor temperature shows only where the hub measures it', async ({ page, request }) => {
     const { soc_temperature: celsius, live_details: before } = await (await request.get('/api/v2/metrics')).json();
     const count = celsius === null ? 0 : 1;
@@ -260,7 +291,17 @@ test.describe('shell', () => {
         await expect(page.getByRole('heading', { name: 'Performance' })).toBeVisible();
         await expect(line).toHaveCount(live ? 0 : count);
         await expect(figure).toHaveCount(live ? count : 0);
-        if (live && count) await expect(figure.locator('xpath=../..').locator('svg')).toHaveCount(1);
+        if (live && count) {
+          const block = figure.locator('xpath=../..');
+          await expect(block.locator('svg')).toHaveCount(1);
+          // a dashed line for each limit the OS has, its value below, and no more room than the others take
+          const { soc_limits: limits } = await (await request.get('/api/v2/metrics')).json();
+          await expect(block.locator('svg line')).toHaveCount(limits.length);
+          if (limits.length) await expect(block.getByText('Limits', { exact: true }).locator('..')).toHaveText(/^Limits(\d+\s?°[CF]){1,8}$/);
+          const tops = await block.locator('svg line').evaluateAll((l) => l.map((e) => e.getBoundingClientRect().top).sort((a, b) => a - b));
+          for (let i = 1; i < tops.length; i++) expect(tops[i]! - tops[i - 1]!).toBeGreaterThan(6);
+          expect((await block.locator('svg').boundingBox())!.height).toBe(36);
+        }
       }
       await checkA11y(page, '/ (with the live details on)');
     } finally {

@@ -269,6 +269,8 @@ const en = {
   'hero.attention': { one: 'One thing needs your attention', other: '{count} things need your attention' },
   'hero.crashed': '{name} stopped unexpectedly',
   'hero.noInternet': 'No internet connection',
+  'hero.restarted': 'The hub started again at {time}',
+  'hero.restartedText': 'Either the power was off for a moment, or the hub restarted by itself. The hub cannot tell which.',
   'hero.storageFull': 'Storage is {percent} full',
   'hero.sdFull': 'SD card is {percent} full',
   'hero.osUpdate': 'Hub update {version} is available',
@@ -294,6 +296,7 @@ const en = {
   'dash.system': 'This hub',
   'dash.cpu': 'Processor',
   'dash.cpuTemperature': 'Temperature: {value}',
+  'dash.temperatureLimits': 'Limits',
   'dash.memory': 'Memory',
   'dash.load': 'Load average',
   'dash.swap': 'Swap',
@@ -1048,7 +1051,6 @@ const en = {
   'sys.deviceId': 'Device ID',
   'sys.restarts': 'Restarts, last 30 days',
   'sys.unexpected': { one: '{count} unexpected', other: '{count} unexpected' },
-  'sys.restartedUnexpectedly': 'The hub restarted unexpectedly at {time}',
 
   // Tools
   'terminal.subtitle': 'A shell on the hub as the device user.',

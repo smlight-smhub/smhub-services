@@ -1148,7 +1148,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "smhub-api"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "axum",
  "base64",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "smhub-auth"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "argon2",
  "base64",
@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "smhub-model"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "smhub-store"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1200,7 +1200,7 @@ dependencies = [
 
 [[package]]
 name = "smhub-sys"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "base64",
  "bytes",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "smhubd"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "axum",
  "nix 0.31.3",

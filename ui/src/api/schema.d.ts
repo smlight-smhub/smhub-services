@@ -117,6 +117,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/restart-seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Somebody has seen the note about a restart that nobody asked for
+         * @description Sets `Boot.unexpected_seen` for every browser, until the next such restart.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Recorded */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/reboot": {
         parameters: {
             query?: never;
@@ -4671,6 +4709,8 @@ export interface components {
             unexpected_30d: number;
             /** @description When the hub came back from the latest unexpected end in the last 30 days */
             last_unexpected_at: components["schemas"]["Timestamp"] | null;
+            /** @description Somebody has seen the note about that one (`/system/restart-seen`) */
+            unexpected_seen: boolean;
         };
         RadioSlot: {
             index: number;
@@ -4768,6 +4808,12 @@ export interface components {
             cpu_percent: number;
             /** @description Temperature of the processor chip, not of the room or the case; null where the OS has no sensor for it (OS 1.0.2 and older) */
             soc_temperature: number | null;
+            /** @description The limits of `soc_temperature` as the OS has them, lowest first; empty where it has no sensor, and while `live_details` is off */
+            soc_limits: {
+                temperature: number;
+                /** @description At this one the OS stops the hub; at the others it only notes that the mark was passed */
+                critical: boolean;
+            }[];
             load: number[];
             memory: components["schemas"]["Usage"];
             swap: components["schemas"]["Usage"];

@@ -252,6 +252,8 @@
   },
   "hero.crashed": "{name} 예기치 않게 중지됨",
   "hero.noInternet": "인터넷 연결 없음",
+  "hero.restarted": "허브가 {time}에 다시 시작되었습니다",
+  "hero.restartedText": "잠시 전원이 끊겼거나 허브가 스스로 다시 시작한 것입니다. 허브는 둘을 구별할 수 없습니다.",
   "hero.storageFull": "저장 공간 {percent} 사용 중",
   "hero.sdFull": "SD 카드 {percent} 사용 중",
   "hero.osUpdate": "허브 업데이트 {version} 사용 가능",
@@ -279,6 +281,7 @@
   "dash.system": "이 허브",
   "dash.cpu": "프로세서",
   "dash.cpuTemperature": "온도: {value}",
+  "dash.temperatureLimits": "한계값",
   "dash.memory": "메모리",
   "dash.load": "평균 부하",
   "dash.swap": "스왑",
@@ -1036,7 +1039,6 @@
   "sys.unexpected": {
     "other": "예기치 않은 재시작 {count}회"
   },
-  "sys.restartedUnexpectedly": "허브가 {time}에 예기치 않게 재시작되었습니다",
   "terminal.subtitle": "기기 사용자 권한으로 실행되는 허브의 셸입니다.",
   "terminal.connected": "연결됨",
   "terminal.connecting": "연결 중",

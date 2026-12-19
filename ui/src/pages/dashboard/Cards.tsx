@@ -19,7 +19,7 @@ import { modulesFact } from './modules';
 import { IconButton, LinkButton, Transition, transitionOf } from '../../kit/Button';
 import { AppIcon, appTitle } from '../../kit/Bits';
 import { EmptyState, Meter, Skeleton } from '../../kit/Feedback';
-import { Sparkline, Tween } from '../../kit/Live';
+import { LimitChart, Sparkline, Tween, type SparkLimit } from '../../kit/Live';
 import { Dot, ServiceStatus, Status } from '../../kit/Status';
 import { Facts } from '../../kit/Page';
 import s from './Dashboard.module.css';
@@ -45,8 +45,7 @@ export function PerformanceCard() {
             <span class={s.metricLabel}>{t('appearance.temperature')}</span>
             <Tween class={s.metricValue} value={m.soc_temperature} format={(v) => temperature(v, 0)} />
           </div>
-          {/* 0 to 100 °C and not fitted to the values: the sensor's steps of a third of a degree would look like mountains */}
-          <Sparkline values={temperatureHistory.value} />
+          <TemperatureChart limits={m.soc_limits} />
         </div>
       )}
       <div class={s.metric}>
@@ -68,6 +67,21 @@ export function PerformanceCard() {
       )}
     </div>
   );
+}
+
+/**
+ * The processor's temperature with the limits the OS has for it, in the size of the other charts.
+ * The scale is not fitted to the values: the sensor's steps of a third of a degree would look like
+ * mountains. It starts at 40 °C, below what a running hub has.
+ */
+function TemperatureChart({ limits }: { limits: Metrics['soc_limits'] }) {
+  const values = temperatureHistory.value;
+  if (!limits.length) return <Sparkline values={values} />;
+  // red where the OS stops the hub, orange for the last mark before it, green for those below
+  const last = limits.filter((l) => !l.critical).at(-1);
+  const lines: SparkLimit[] = limits.map((l) => ({ value: l.temperature, label: temperature(l.temperature, 0), tone: l.critical ? 'danger' : l === last ? 'warn' : 'ok' }));
+  const min = Math.min(40, Math.floor((Math.min(...values) - 5) / 10) * 10);
+  return <LimitChart values={values} min={min} limits={lines} limitsLabel={t('dash.temperatureLimits')} />;
 }
 
 type Program = NonNullable<Metrics['programs']>[number];

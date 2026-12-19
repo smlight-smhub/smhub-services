@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
+use smhub_model::Result;
 use smhub_model::time::{now_unix, rfc3339};
 use smhub_store::BootRow;
 
@@ -30,6 +31,8 @@ const RECENT_S: i64 = 30 * 86_400;
 const OS_READY_SERVICE: &str = "api-ready";
 /// How old OpenRC's mark of that service may be, by the clock, when the daemon reacts to it.
 const REACTION_S: f64 = 10.0;
+/// The setting with the row of the latest unexpected restart that somebody has seen the note about.
+const SEEN: &str = "restart_seen";
 
 /// What the API shows about this boot and the ones before it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -46,6 +49,8 @@ pub struct Summary {
     pub unexpected_30d: u32,
     /// When the hub came back from the latest unexpected end (unix time).
     pub last_unexpected_at: Option<i64>,
+    /// The row of the boot that followed it.
+    pub last_unexpected_id: Option<i64>,
     /// The latest unexpected end is the one before this boot: the API then gives this boot's
     /// start by the clock at the time of asking, which is right as soon as NTP has set it.
     pub current_unexpected: bool,
@@ -58,6 +63,8 @@ struct Inner {
     /// This boot's row, once written.
     id: Option<i64>,
     summary: Summary,
+    /// The row of the latest boot after an unexpected end that somebody has seen the note about.
+    seen: Option<i64>,
     /// The database write at start failed (logged once).
     failed: bool,
 }
@@ -126,6 +133,7 @@ pub fn summarize(rows: &[BootRow], current: i64, now: i64, uptime: f64) -> Summa
                 if !p.planned {
                     s.unexpected_30d += 1;
                     s.last_unexpected_at = Some(s.last_unexpected_at.map_or(started, |t: i64| t.max(started)));
+                    s.last_unexpected_id = Some(r.id);
                     s.current_unexpected = r.id == current;
                 }
             }
@@ -205,13 +213,15 @@ async fn record(hub: &AppState, fresh: bool, ready_s: f64) {
                     boot_id,
                 })?,
             };
-            Ok((id, db.boots()?))
+            let seen = db.hub_setting(SEEN)?.and_then(|v| v.parse().ok());
+            Ok((id, seen, db.boots()?))
         })
         .await;
     match res {
-        Ok((id, rows)) => {
+        Ok((id, seen, rows)) => {
             let mut b = lock(&hub.boot.inner);
             b.id = Some(id);
+            b.seen = seen;
             b.summary = summarize(&rows, id, now, uptime);
         }
         Err(e) => {
@@ -296,6 +306,15 @@ pub async fn services_changed(hub: &AppState) {
     }
 }
 
+/// Somebody has seen the note about the latest unexpected end: it goes, in every browser. It is
+/// kept by the boot's row and not by its time, which moves when NTP sets the clock.
+pub async fn seen(hub: &AppState) -> Result<()> {
+    let Some(id) = lock(&hub.boot.inner).summary.last_unexpected_id else { return Ok(()) };
+    hub.store.run(move |db| db.set_hub_setting(SEEN, &id.to_string())).await?;
+    lock(&hub.boot.inner).seen = Some(id);
+    Ok(())
+}
+
 /// When the hub came back from the latest unexpected end. For the boot that runs now that is
 /// its start by the clock now: the summary was built at the daemon's start, when the clock may
 /// still have shown the saved time, and is only built again every 30 minutes.
@@ -305,7 +324,10 @@ fn last_unexpected(s: &Summary, now: i64, uptime: f64) -> Option<i64> {
 
 /// `System.boot`, from memory.
 pub fn json(hub: &AppState) -> Value {
-    let s = hub.boot.summary();
+    let (s, seen) = {
+        let b = lock(&hub.boot.inner);
+        (b.summary.clone(), b.seen)
+    };
     let uptime = hub.sys.uptime();
     json!({
         "ready_s": s.ready_s,
@@ -314,6 +336,7 @@ pub fn json(hub: &AppState) -> Value {
         "restarts_30d": s.restarts_30d,
         "unexpected_30d": s.unexpected_30d,
         "last_unexpected_at": last_unexpected(&s, now_unix(), uptime).map(rfc3339),
+        "unexpected_seen": s.last_unexpected_id.is_some() && s.last_unexpected_id == seen,
     })
 }
 
@@ -492,6 +515,17 @@ mod tests {
         assert_eq!((s.ready_s, s.restarts_30d, s.unexpected_30d), (Some(3.9), 1, 1));
         assert!((s.longest_ended_s - 1800.0).abs() < 1e-6);
         assert!(s.last_unexpected_at.is_some());
+        // the note about it goes for good once it was seen, also after a restart of the daemon
+        assert_eq!(json(&h3)["unexpected_seen"], false);
+        assert!(seen(&h3).await.is_ok());
+        assert_eq!(json(&h3)["unexpected_seen"], true);
+        heartbeat(&h3).await;
+        assert_eq!(json(&h3)["unexpected_seen"], true, "the summary is built again every 30 minutes");
+        let h3b = hub(&root);
+        assert!(h3b.is_some());
+        let Some(h3b) = h3b else { return };
+        record(&h3b, false, 8.0).await;
+        assert_eq!(json(&h3b)["unexpected_seen"], true);
         // the OS's ready mark, made just now at an uptime of 20 s (the watcher drops the cache)
         put(&root, "proc/uptime", "20.00 3.00\n");
         std::fs::write(root.join("etc/init.d/api-ready"), "").unwrap_or_default();
@@ -510,6 +544,20 @@ mod tests {
         let v = json(&h3);
         assert_eq!(v["restarts_30d"], 1);
         assert!(v["uptime_longest_s"].as_f64().is_some_and(|l| (l - 1800.0).abs() < 1e-6));
+        // another power cut has a note of its own
+        let boots = [("boot-c", "5.00 3.00\n"), ("boot-d", "6.00 3.00\n")];
+        for (n, (id, up)) in boots.into_iter().enumerate() {
+            let _ = std::fs::remove_file(root.join("run/smhubd-started"));
+            put(&root, "proc/uptime", up);
+            put(&root, "proc/sys/kernel/random/boot_id", &format!("{id}\n"));
+            let h = hub(&root);
+            assert!(h.is_some());
+            let Some(h) = h else { return };
+            begin(&h, 5.0);
+            record(&h, true, 5.0).await;
+            // boot-c followed the planned restart, boot-d a cut
+            assert_eq!(json(&h)["unexpected_seen"], n == 0, "{id}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

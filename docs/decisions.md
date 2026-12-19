@@ -470,8 +470,10 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   folder watch sees, and it waits while an OS update or a restore runs.
   opkg rewrites its list in place at the end of a run, and an update starts the
   daemon before that. So the watch begins before the first reading, and a list
-  that is empty, cut off or without `smhub-services` itself counts as not known:
-  it is read again and nothing is changed for it.
+  that is missing, empty, cut off or without `smhub-services` itself counts as
+  not known: it is read again and nothing is changed for it. (Where the daemon is
+  not installed as a package, as on a development machine, no list means no
+  packages.)
 - **Why:** opkg keeps a feed's list after the feed is removed (the dev feed
   after going back to stable), and 1.x offers its versions; opkg then has
   nothing to install, exits 0, and the UI reported success.

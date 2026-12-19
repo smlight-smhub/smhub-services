@@ -1,64 +1,32 @@
-## v2.2.1-2
+## v2.2.2-1~dev1
 _released on 20261219, development channel_
 
+Everything since 2.0.3, in one version.
+
+* Zigbee2MQTT and other apps: saving an app's settings keeps the owner of its settings file. In 2.0.3 a save could leave Zigbee2MQTT's file unreadable for it, so it did not start again; such a file is repaired when the service starts
 * After an update the hub could treat its apps as not installed, and an app's secure (https) page could stop working, until the next restart. Fixed. Installing this version also puts a hub right that is in this state
-
-## v2.2.0-1
-_released on 20261218, development channel_
-
-* Metrics report the temperature of the processor chip where the OS has its sensor, which OS 1.0.2 does not
-* Audio on SMHUB Essential and Premium, where the OS has the sound card, which OS 1.0.2 does not: the 3.5 mm socket plays the hub's sounds and melodies, with volume and mute, under the buzzer's rules; each hub event can sound on the buzzer, the speaker or both
-* Buttons: a sound can play on the buzzer, the speaker or both
-* Sounds that are asked for at the same moment play in the order they came
-* Apps: an update that needs a newer hub version is not counted or tried, and the answer says which version it needs
-* Radios: a radio that stopped answering can be restarted through its reset line; the app that uses it is stopped and started again
-* Radios: flashing or restarting a radio no longer stops the SSH server or the hub's own service when somebody's program, started over SSH or in the terminal, has the radio's port open
-* Network: opening a page that shows the network reads it once instead of twice
-
-## v2.1.1-1
-_released on 20261218, development channel_
-
-Two faults of 2.1.0 around the Wi-Fi hotspot. They could show only on a hub whose OS can run a hotspot, which no released OS can.
-
-* Wi-Fi: on a hub with a hotspot, an open Network, Wi-Fi or VPN page no longer keeps the processor busy
-* Wi-Fi: saving the hotspot's settings no longer gives it a new password when NetworkManager does not tell the one it has; the change is refused instead
-
-## v2.1.0-1
-_released on 20261218, development channel_
-
-* Metrics report the traffic of each network interface, with the current rate, and say whether an Ethernet link is full or half duplex
-* Metrics report memory and CPU per service, and each app names its service
-* Live app and network details: the traffic and the use per service are read only while this setting is on; it is off until somebody turns it on
-* The hub keeps a record of each boot: how soon it was ready, its longest run, and the restarts of the last 30 days, the unexpected ones (power cut, crash) counted apart
-* Apps: only an app whose package asks for it (Zigbee2MQTT, Node-RED) can be reset; every other app and the hub's own packages are refused
-* Backups: a restore writes only into the home folder, apps' data folders and the saved extra folders; any other folder a backup names is left untouched and reported, a backup holding files outside its folders is refused, and API tokens cannot restore
-* Radio flashing: after firmware of another kind (Zigbee, Thread, Z-Wave) is written, the app that used the radio stays stopped instead of being started against firmware it cannot use
-* Power: a restart or power-off is refused while an update, a radio flash or a restore runs, unless it is forced
-* Updates: after a hub update is installed the hub reports "restart to finish" until it restarts and no longer offers that version; a hub whose OS does not report its version claims no update and marks no app incompatible
-* Apps: only versions from configured feeds are offered, and an install or update that changed nothing is reported as failed; an app installed over SSH gets its settings and HTTPS port without a restart; a homepage is passed on only when it is a web address
+* Live app and network details: the rate of each network connection, and memory and CPU by app, read only while this setting is on; it is off at first
+* The temperature of the processor, with the limits the OS has for it, where the OS measures it, which OS 1.0.2 does not
+* Audio on SMHUB Essential and Premium, where the OS has the sound card, which OS 1.0.2 does not: the 3.5 mm socket plays the hub's sounds and melodies, with volume and mute; each hub event and each button can sound on the buzzer, the speaker or both
+* Wi-Fi: the hub can run its own hotspot (off at first) where the OS supports it, which OS 1.0.2 does not; devices on it reach the hub only
+* The hub keeps a record of its restarts and counts those that nobody asked for (power cut, crash) apart
+* Updates: after a hub update is installed the hub asks for a restart until it has restarted, and does not offer that version again
+* Apps: an update that needs a newer hub version is not tried, and the answer says which version it needs; an install or update that changed nothing is reported as failed
+* Apps: only an app that asks for it (Zigbee2MQTT, Node-RED) can be reset; an app installed over SSH gets its settings and https port without a restart
 * App settings: length limits are checked, and an optional number can be cleared
-* File manager: a cancelled folder download stops its tar; nothing is written through a link that leads nowhere or outside its folders
-* MQTT: saving changes only the first listener and bridge and keeps every other line; a broker that does not start with the new settings gets its old ones back
-* SSH: root sign-in can be on, key only or off
+* Radios: a radio that stopped answering can be restarted through its reset line, and its app is started again
+* Radios: a flash that hangs ends by itself, and one that was interrupted is cleaned up; after firmware of another kind the app that used the radio stays stopped
+* Radios: flashing or restarting a radio no longer stops the SSH server when somebody's own program has the radio's port open
+* Backups: a restore writes only into the home folder, the apps' data folders and the saved extra folders, and reports what it left untouched
+* Sign-in: live data, terminal and logs accept connections only from the hub's own pages, as 1.x does since 1.1.1; an account disabled in 1.1.1 becomes active again when it is chosen for sign-in
+* SSH: root sign-in can be on, key only or off; the last key cannot be removed while password sign-in is off
+* MQTT: saving keeps every line of the configuration that the page does not show; a broker that does not start with the new settings gets its old ones back
 * Serial bridge: one serial device or TCP port cannot be shared twice
-* USB: the hub's own root hubs are not listed
-* System: the fitted add-on modules (4G, Z-Wave, PoE) are reported
-* Wi-Fi: the hub can run its own hotspot (WPA2, off by default) where the OS has what it needs, which OS 1.0.2 does not yet; devices on the hotspot reach the hub only
-* Wi-Fi: the hotspot uses channel 1, 6 or 11, which phones of every region can see
-* App settings: saving keeps the owner of the app's settings file. 2.0.3 gave Zigbee2MQTT's file to root, so Zigbee2MQTT could not start again; such a file is repaired when the service starts
-* Apps: a reset keeps whether the app starts with the hub; a removed package that no feed lists no longer keeps its HTTPS entry
-* Backups: the factory backup's restore has a dry run, and a request it cannot read is refused instead of restored
-* System: a fitted add-on module (4G, Z-Wave, PoE) is no longer reported as missing for ten minutes after one failed read of its detection line
-
-## v2.0.4-1
-_released on 20261218, development channel_
-
-* Sign-in: the hub's WebSockets (live data, terminal, logs) accept connections only from the hub's own pages, as 1.x does since 1.1.1
-* SSH: only a well-formed key counts; the last key cannot be removed while password sign-in is off; sshd_config is replaced atomically and put back when sshd does not restart
-* Accounts: an account disabled in 1.1.1 becomes active again when it is chosen for sign-in
-* Radio flashing: a flash helper that stops answering is ended after 120 s (15 min in all) before the app is started again; a flash interrupted by a restart of the service is cleaned up and the app it stopped is started again
-* MQTT: an explicit allow_anonymous false without a listener line is kept
-* Nano and Nano MR: the serial-port correction also reaches the app's configuration file
+* Nano and Nano MR: the correction of the serial port also reaches the app's configuration file
+* Power: a restart is refused while an update, a radio flash or a restore runs, unless it is forced
+* Files: a cancelled folder download stops at once; nothing is written through a link that leads outside its folder
+* System: the fitted add-on modules (4G, Z-Wave, PoE) are reported; the hub's own USB hubs are no longer listed
+* Network: opening a page that shows the network takes about 40 % less work
 
 ## v2.0.3-1
 _released on 20261122_

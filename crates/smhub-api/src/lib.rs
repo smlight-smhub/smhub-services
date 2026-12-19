@@ -34,6 +34,7 @@ pub fn router(hub: AppState) -> Router {
         .route("/api/v2/health", get(r::health))
         .route("/api/v2/system", get(r::system))
         .route("/api/v2/system/setup-done", post(r::setup_done))
+        .route("/api/v2/system/restart-seen", post(r::restart_seen))
         .route("/api/v2/system/reboot", post(r::reboot))
         .route("/api/v2/system/shutdown", post(r::shutdown))
         .route("/api/v2/session", get(auth::session_get).post(auth::session_post).delete(auth::session_delete))

@@ -5,7 +5,8 @@ export interface ConfirmOptions {
   title: string;
   body?: ComponentChildren;
   confirm: string;
-  cancel?: string;
+  /** `null`: no second button, for a note with nothing to decide. */
+  cancel?: string | null;
   tone?: 'danger' | 'primary';
 }
 

@@ -27,11 +27,23 @@ pub struct Storage {
     pub used: u64,
 }
 
+/// A mark on the processor's temperature scale.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SocLimit {
+    /// In °C.
+    pub temperature: f64,
+    /// The OS stops the hub there. At the others it only notes that the mark was passed.
+    pub critical: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Metrics {
     pub cpu_percent: f64,
     /// The processor chip's temperature in °C; `None` where the OS has no sensor for it.
     pub soc_temperature: Option<f64>,
+    /// Its limits as the OS has them, lowest first. Empty without the sensor, and while the live
+    /// details are off: only their chart shows them.
+    pub soc_limits: Vec<SocLimit>,
     pub load: [f64; 3],
     pub memory: Usage,
     pub swap: Usage,
@@ -73,20 +85,37 @@ fn meminfo(text: &str) -> (Usage, Usage) {
 
 /// The sensor's range; a value outside it is no reading.
 const SOC_RANGE: std::ops::RangeInclusive<f64> = -40.0..=125.0;
+/// Trip points read from the thermal zone at most; today's OS has three.
+const MAX_LIMITS: usize = 8;
+
+/// A temperature in °C from a file of the thermal zone, which holds thousandths of a degree.
+fn soc_degrees(file: &std::path::Path) -> Option<f64> {
+    let milli: f64 = crate::fsx::read_trim(file)?.parse().ok()?;
+    let t = (milli / 100.0).round() / 10.0;
+    SOC_RANGE.contains(&t).then_some(t)
+}
+
+/// The zone's trip points, lowest first. One that is switched off has a temperature outside the
+/// sensor's range and is left out.
+fn soc_limits(zone: &std::path::Path) -> Vec<SocLimit> {
+    let mut limits: Vec<SocLimit> = (0..MAX_LIMITS)
+        .map_while(|n| Some((n, crate::fsx::read_trim(&zone.join(format!("trip_point_{n}_type")))?)))
+        .filter_map(|(n, kind)| Some(SocLimit { temperature: soc_degrees(&zone.join(format!("trip_point_{n}_temp")))?, critical: kind == "critical" }))
+        .collect();
+    limits.sort_by(|a, b| a.temperature.total_cmp(&b.temperature));
+    limits
+}
 
 impl Sys {
-    /// The processor chip's temperature from the kernel's thermal zone of the type `soc-thermal`
-    /// (its number is not fixed). OS 1.0.2 and older do not have it.
-    fn soc_temperature(&self) -> Option<f64> {
-        let zones = std::fs::read_dir(self.p("/sys/class/thermal")).ok()?;
-        let zone = zones
+    /// The kernel's thermal zone of the type `soc-thermal` (its number is not fixed). OS 1.0.2 and
+    /// older do not have it.
+    fn soc_zone(&self) -> Option<std::path::PathBuf> {
+        std::fs::read_dir(self.p("/sys/class/thermal"))
+            .ok()?
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with("thermal_zone"))
             .map(|e| e.path())
-            .find(|z| crate::fsx::read_trim(&z.join("type")).as_deref() == Some("soc-thermal"))?;
-        let milli: f64 = crate::fsx::read_trim(&zone.join("temp"))?.parse().ok()?;
-        let t = (milli / 100.0).round() / 10.0;
-        SOC_RANGE.contains(&t).then_some(t)
+            .find(|z| crate::fsx::read_trim(&z.join("type")).as_deref() == Some("soc-thermal"))
     }
 
     /// Whether something is mounted exactly at `mount_point`.
@@ -140,7 +169,10 @@ impl Sys {
         let storage = [self.storage("user", "/mnt/user"), self.storage("sdcard", "/mnt/sdcard")].into_iter().flatten().collect();
         let live_details = self.live_details.load(Ordering::Relaxed);
         let (traffic, programs) = if live_details { (self.traffic(), self.programs(now.map(|n| n.total))) } else { (Vec::new(), Vec::new()) };
-        Metrics { cpu_percent, soc_temperature: self.soc_temperature(), load, memory, swap, uptime_s: self.uptime(), storage, live_details, traffic, programs }
+        let zone = self.soc_zone();
+        let soc_temperature = zone.as_deref().and_then(|z| soc_degrees(&z.join("temp")));
+        let soc_limits = zone.as_deref().filter(|_| live_details).map(soc_limits).unwrap_or_default();
+        Metrics { cpu_percent, soc_temperature, soc_limits, load, memory, swap, uptime_s: self.uptime(), storage, live_details, traffic, programs }
     }
 }
 
@@ -175,6 +207,32 @@ mod tests {
             std::fs::write(dir.join("thermal_zone1/temp"), text)?;
             assert_eq!(sys.metrics().soc_temperature, want, "{text:?}");
         }
+        std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn soc_limits_are_the_zones_trip_points() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("smhub-metrics-limits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let zone = root.join("sys/class/thermal/thermal_zone0");
+        let sys = Sys::new(&root, None);
+        sys.live_details.store(true, Ordering::Relaxed);
+        assert_eq!(sys.metrics().soc_limits, []);
+        std::fs::create_dir_all(&zone)?;
+        std::fs::write(zone.join("type"), "soc-thermal\n")?;
+        std::fs::write(zone.join("temp"), "55100\n")?;
+        assert_eq!(sys.metrics().soc_limits, [], "a sensor without limits");
+        // in the kernel's order, which need not be by temperature; number 3 is switched off
+        for (n, kind, temp) in [(0, "critical", "115000"), (1, "passive", "95000"), (2, "passive", "105000"), (3, "passive", "-274000"), (4, "hot", "n/a")] {
+            std::fs::write(zone.join(format!("trip_point_{n}_type")), format!("{kind}\n"))?;
+            std::fs::write(zone.join(format!("trip_point_{n}_temp")), format!("{temp}\n"))?;
+        }
+        let limit = |temperature, critical| SocLimit { temperature, critical };
+        assert_eq!(sys.metrics().soc_limits, [limit(95.0, false), limit(105.0, false), limit(115.0, true)]);
+        // only the chart of the live details shows them
+        sys.live_details.store(false, Ordering::Relaxed);
+        let m = sys.metrics();
+        assert_eq!((m.soc_temperature, m.soc_limits), (Some(55.1), Vec::new()));
         std::fs::remove_dir_all(&root)
     }
 

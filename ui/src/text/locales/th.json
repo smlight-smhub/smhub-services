@@ -252,6 +252,8 @@
   },
   "hero.crashed": "{name} หยุดทำงานโดยไม่คาดคิด",
   "hero.noInternet": "ไม่มีการเชื่อมต่ออินเทอร์เน็ต",
+  "hero.restarted": "ฮับเริ่มทำงานอีกครั้งเมื่อ {time}",
+  "hero.restartedText": "ไฟอาจดับไปชั่วครู่ หรือฮับรีสตาร์ทเอง ฮับไม่สามารถแยกแยะได้",
   "hero.storageFull": "พื้นที่เก็บข้อมูลใช้ไปแล้ว {percent}",
   "hero.sdFull": "การ์ด SD ใช้ไปแล้ว {percent}",
   "hero.osUpdate": "มีอัปเดตฮับเวอร์ชัน {version}",
@@ -279,6 +281,7 @@
   "dash.system": "ฮับนี้",
   "dash.cpu": "ตัวประมวลผล",
   "dash.cpuTemperature": "อุณหภูมิ: {value}",
+  "dash.temperatureLimits": "ขีดจำกัด",
   "dash.memory": "หน่วยความจำ",
   "dash.load": "โหลดเฉลี่ย",
   "dash.swap": "Swap",
@@ -1036,7 +1039,6 @@
   "sys.unexpected": {
     "other": "ไม่คาดคิด {count} ครั้ง"
   },
-  "sys.restartedUnexpectedly": "ฮับรีสตาร์ทโดยไม่คาดคิดเมื่อ {time}",
   "terminal.subtitle": "เชลล์บนฮับในฐานะผู้ใช้อุปกรณ์",
   "terminal.connected": "เชื่อมต่อแล้ว",
   "terminal.connecting": "กำลังเชื่อมต่อ",
