@@ -1,12 +1,12 @@
-## v2.2.1-1
+## v2.2.1-2
 _released on 20261219, development channel_
 
-* No change; released together with smhub-services 2.2.1
+* Released together with smhub-services 2.2.1
 
 ## v2.2.0-1
 _released on 20261218, development channel_
 
-* Peripherals → Audio on SMHUB Essential and Premium, on hubs whose OS has the sound card: volume, mute and a test sound, the hub's sounds on the speaker, where each hub event sounds, and the microphone with a live level and a short test recording
+* Peripherals → Audio on SMHUB Essential and Premium, on hubs whose OS has the sound card: volume, mute and a test sound, the hub's sounds on the speaker, and where each hub event sounds
 * Apps and Updates say which hub version an update needs when this hub is older
 * Buzzer: "Playing" no longer stays on the page after Stop
 * Sliders stay where they are let go instead of jumping back for a moment, and take quick presses of the arrow keys

@@ -111,6 +111,16 @@ pub async fn features(hub: &AppState) -> Value {
     v
 }
 
+/// The version the pages show: the installed package's, or the program's own where the daemon is
+/// no package or the control file cannot be read.
+///
+/// Two packages of one program version differ only here, and a page tells a successful update of
+/// the hub from a failed one by this value before and after it. It is read each time and not kept
+/// from the start: an update starts the daemon while opkg still runs.
+fn core_version(hub: &AppState) -> String {
+    hub.sys.package_version(smhub_sys::packages::OWN).unwrap_or_else(|| hub.cfg.version.clone())
+}
+
 pub async fn system(hub: &AppState) -> Result<Value> {
     let m = hub.sys.model();
     let e = hub.sys.eeprom();
@@ -127,9 +137,9 @@ pub async fn system(hub: &AppState) -> Result<Value> {
         "device_id": e.map(|e| e.uuid.clone()),
         "hostname": hub.sys.hostname(),
         "os_version": hub.sys.os_version(),
-        "core_version": hub.cfg.version,
+        "core_version": core_version(hub),
         // the installed web UI; a page built for another version reloads itself
-        "ui_version": std::fs::read_to_string(hub.sys.p("/var/lib/opkg/info/smhub-ui.control")).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("Version:").map(|v| v.trim().to_owned()))),
+        "ui_version": hub.sys.package_version("smhub-ui"),
         "uptime_s": hub.sys.uptime(),
         "time": rfc3339(now_unix()),
         "timezone": hub.sys.timezone(),
@@ -360,6 +370,35 @@ mod tests {
         let sys = std::sync::Arc::new(smhub_sys::Sys::new(&root, Some(bin.as_path())));
         let hub = crate::state::Hub::new(sys, store, crate::state::Config { version: "test".into(), upload_dir: root.join("up") });
         Ok((root, hub))
+    }
+
+    /// `core_version` is the installed package's version, as the file says it at that moment.
+    #[tokio::test]
+    async fn the_version_is_the_installed_packages() -> Result<()> {
+        let (root, hub) = hub_with_gpioget("version", "echo 0")?;
+        let info = root.join("var/lib/opkg/info");
+        let file = info.join("smhub-services.control");
+        let shown = async || Ok::<_, Error>(system(&hub).await?["core_version"].clone());
+        assert_eq!(shown().await?, json!("test"), "no package: the program's own version");
+        std::fs::create_dir_all(&info)?;
+        std::fs::write(&file, "Package: smhub-services\nVersion: 2.2.1-1\nArchitecture: riscv64\n")?;
+        assert_eq!(shown().await?, json!("2.2.1-1"));
+        // opkg puts the next one there while the daemon runs
+        std::fs::write(&file, "Package: smhub-services\nVersion: 2.2.1-2\nArchitecture: riscv64\n")?;
+        assert_eq!(shown().await?, json!("2.2.1-2"), "the file as it is now");
+        for (what, text) in [("empty", ""), ("no Version line", "Package: smhub-services\n"), ("no version in it", "Version: \n"), ("half written", "Package: smhub-services\nVersion: 2.2.1-")] {
+            std::fs::write(&file, text)?;
+            assert_eq!(shown().await?, json!("test"), "{what}");
+        }
+        std::fs::remove_file(&file)?;
+        std::fs::create_dir(&file)?;
+        assert_eq!(shown().await?, json!("test"), "cannot be read");
+        // the UI's package by the same rules, but without a version of its own to fall back on
+        assert_eq!(system(&hub).await?["ui_version"], Value::Null);
+        std::fs::write(info.join("smhub-ui.control"), "Package: smhub-ui\nVersion: 2.2.1-2\n")?;
+        assert_eq!(system(&hub).await?["ui_version"], json!("2.2.1-2"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 
     /// A line answers "busy" while another `gpioget` holds it: two requests at once must not

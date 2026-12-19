@@ -2,9 +2,9 @@
 
 How `smhub-services` and `smhub-ui` 2.0 drive the hub's own hardware: the buzzer, the ambient
 light ring, the service LEDs, the buttons, the infrared receiver and
-transmitter, the 3.5 mm socket (speaker and microphone), and a UPS board on J10. It says what each device does, how the
-daemon and ESPHome share it, what each model has, the API, and where it appears
-in the UI. The decisions behind it are D54 (one module per device, through whoever owns it),
+transmitter, the speaker on the 3.5 mm socket, and a UPS board on J10. It says
+what each device does, how the daemon and ESPHome share it, what each model has,
+the API, and where it appears in the UI. The decisions behind it are D54 (one module per device, through whoever owns it),
 D55 (API tokens), D57 (the UPS board) and D63 (the 3.5 mm socket).
 
 Facts about the hardware and the OS come from the development hub (SMHUB
@@ -37,7 +37,7 @@ Without a switch:
 | BTN2 (every model) | the OS's reset program: held 10 s, it resets the hub to factory settings. ESPHome passes each press on to Home Assistant | the same as BTN1, with a long press of 1 to 3 s; the 10 s factory reset stays as it is |
 | RST (full-size SMHUB) | restarts the chip at once; no software sees it | nothing |
 | Infrared | only Linux has it: ESPHome has no infrared | learns buttons from remotes and sends them; Home Assistant sends them through the hub's API |
-| 3.5 mm socket (full-size SMHUB) | only Linux has it, from OS 1.0.3 on; ESPHome has no audio | sounds and hub events on the speaker, volume, mute; the microphone's gain, level and a test recording |
+| 3.5 mm socket (full-size SMHUB) | only Linux has it, from OS 1.0.3 on; ESPHome has no audio | sounds and hub events on the speaker, volume, mute |
 
 Updating a hub changes nothing by itself: each sound or light feature of the
 hub is off until the user turns it on.
@@ -97,7 +97,7 @@ reports it.
 | Light ring | the daemon writes the 12 WS2812 LEDs' data to `/dev/spidev0.0` at 6.4 MHz; setting the bus speed needs an ioctl, so it uses the `spidev` crate (D13). The look is kept in `smhubd.db` (`hub_settings`, key `light_look`) and shown again at start | a steady colour costs nothing after it is written; an effect redraws 25 times a second on the main core | none |
 | BTN2's factory reset | unchanged: the OS's own program | — | — |
 | Infrared | always Linux (see "Infrared remote") | — | — |
-| 3.5 mm socket | always Linux: `aplay` and `arecord` of the OS image (see "Speaker and microphone") | one small process while a sound plays or the microphone is on | none |
+| 3.5 mm socket | always Linux: `aplay` of the OS image (see "Speaker") | one small process while a sound plays | none |
 
 ### The OS's C services
 
@@ -181,8 +181,8 @@ What goes where:
 
 | Kept in | What | Why |
 |---|---|---|
-| the database (`smhubd.db`) | the settings (`hub_settings`, key `hardware`: event sounds, quiet hours, mute, the user's melodies, signals, night mode, button actions, "Listen for remotes", the speaker's volume, mute and events, the microphone's gain), the ring's and the LEDs' state when the hub drives them, the saved infrared codes (`ir_codes`), the API tokens | it survives a restart and is part of a backup; it changes only when a person changes something, so it costs the flash nothing |
-| memory | the queues, the current signal, the microphone's test recording, the last 100 actions (what, by whom and with what result, for example the doorbell played by the token "Kitchen tablet") for the page | they change many times a minute; writing each one would wear the flash (priority 5) and is not needed after a restart |
+| the database (`smhubd.db`) | the settings (`hub_settings`, key `hardware`: event sounds, quiet hours, mute, the user's melodies, signals, night mode, button actions, "Listen for remotes", the speaker's volume, mute and events), the ring's and the LEDs' state when the hub drives them, the saved infrared codes (`ir_codes`), the API tokens | it survives a restart and is part of a backup; it changes only when a person changes something, so it costs the flash nothing |
+| memory | the queues, the current signal, the last 100 actions (what, by whom and with what result, for example the doorbell played by the token "Kitchen tablet") for the page | they change many times a minute; writing each one would wear the flash (priority 5) and is not needed after a restart |
 
 A play request is answered with what happened: `playing`, `queued` with its
 position, or `dropped` with the reason (`quiet`, `muted`, `repeat`, `limit`,
@@ -233,7 +233,6 @@ read and use it, and a way for other systems to use it.
 | Buzzer | output | playing or idle, which sound, by whom, what waits | `buzzer`; `POST /hardware/buzzer/play` `{"sound"}` or `{"rtttl"}`; `POST /hardware/buzzer/stop` (`clear`, default true, also empties the queue) | the same |
 | BTN1, BTN2 | input | the buttons drawn as on the case (BTN1, BTN2, RST), lit while held; the last gesture, its time and its hold time | `button`, `button2`: `pressed`, `last` with `gesture`, `at`, `held_ms` | Home Assistant through ESPHome; others by the live resource, or a button action that calls a web address |
 | Speaker | output | playing or idle, which sound, by whom, what waits | `GET /audio`; `POST /audio/play` `{"sound"}` or `{"rtttl"}`; `POST /audio/stop` | the API |
-| Microphone | input | on or off, its level | `mic` in `GET /audio`; `POST /audio/mic` `{"on"}`; the recording calls in "Speaker and microphone" | the level only: no call gives the sound out |
 | Find my hub | output | running or not | `find`; `POST /hardware/find` `{"on": true}` | the API |
 | Infrared | both | learning, the last code received, the saved codes | `GET /ir` and the calls in "Infrared remote" | the API; received codes in the live `ir` resource |
 | UPS board | — | whether it is marked as connected, its bus | `GET /ups`, `PATCH /ups`, `POST /ups/scan` | the API |
@@ -254,10 +253,9 @@ are pushed. The LEDs and the ring are outputs: their state can be read and set.
 resource `hardware`. The hub answers with the current state of the light, the
 LEDs, the buzzer and the buttons, then sends each change the moment it happens:
 a colour set in Home Assistant, an LED switched, a button pressed or released,
-the gesture once it is known. The speaker and the microphone have their own
-resource, `audio`, because the level comes five times a second while it shows;
-infrared has `ir`, and the UPS board shows in `system` (`features.ups`). Another program can subscribe the same
-way with a token.
+the gesture once it is known. The speaker has its own resource, `audio`,
+infrared has `ir`, and the UPS board shows in `system` (`features.ups`). Another
+program can subscribe the same way with a token.
 
 The live status of the light and the LEDs comes from the hub's own ESPHome
 connection while ESPHome owns them (see "Reading ESPHome"), and from the daemon
@@ -443,7 +441,7 @@ only to sounds the hub starts.
 melody's name) or `rtttl`; `POST /hardware/buzzer/stop`; `sounds` in
 `/settings/hardware` (`events`, `quiet`, `mute`, `melodies`).
 
-## Speaker and microphone
+## Speaker
 
 The 3.5 mm socket of the full-size SMHUB (Essential and Premium), on Peripherals
 → Audio. It needs an OS with the sound card `SMHUB`, which is expected from
@@ -454,10 +452,7 @@ version 1.0.3 on. The page is listed only where the daemon finds the card
 amplifier, made for powered speakers: with headphones of 32 Ω its capacitors
 (2.2 µF) cut everything below about 2 kHz, so there is almost no bass. The
 converter takes 48 kHz, 16 bit, stereo and nothing else, and has no volume and no
-mute; nothing tells the hub whether something is plugged in. The input has two
-channels: the left one is the microphone, the right one a copy of the right
-output, meant for echo cancellation. Its one control is the gain, 0 to 48 dB in
-steps of 2 dB, which starts at 0 dB each time the hub starts.
+mute; nothing tells the hub whether something is plugged in.
 
 **The hub plays on the right output only; the left one gets silence.** On today's
 boards only the right side is heard with a normal plug. Nothing is lost: the hub's
@@ -467,8 +462,8 @@ sounds are the same for both sides. One constant in the hardware table decides i
 right side is heard, through `right_only` in `audio`. No request can ask for the
 left side.
 
-**No microphone has been tried at the socket yet**, so the page says nothing about
-which one to use.
+**The hub uses no microphone:** none has been shown to work at the socket. The
+daemon never opens the sound card's input.
 
 **What the user can do**
 
@@ -480,17 +475,8 @@ which one to use.
   the speaker, or both; all off on the speaker at first. "Mute hub sounds" and
   the quiet hours apply to both. The Buzzer page shows the same list on a hub
   with a speaker.
-- **Microphone:** its gain, a live level, and a test recording of 5 s that plays
-  back on the speaker. A level at the end of the bar says "too loud".
 - **Buttons:** a button that plays a sound can play it on the buzzer, the
   speaker or both. "Stop sounds" stops both.
-
-**The microphone is on only while somebody asks for it here**, and the page says
-so to everybody who has it open: while the level shows (60 s, or until "Turn the
-microphone off" or the page is left) and for the 5 s of a recording. What it
-hears does not leave the hub: the API gives the level as a number and plays the
-recording on the hub's own speaker, and no call gives out the sound. The
-recording is in memory only, for 5 minutes or until the next one.
 
 **How it works**
 
@@ -502,27 +488,20 @@ recording is in memory only, for 5 minutes or until the next one.
 - The converter fades in for about 45 ms when a sound starts, so each sound
   begins with 60 ms of silence; and it ignores a start while it fades out, so
   80 ms pass between two sounds.
-- `arecord -D hw:SMHUB,1` runs while the microphone is on. The level is the
-  highest peak of each tenth of a second, without the constant part. The first
-  0.2 s are not used: the converter settles.
-- The gain is set with `alsactl restore` from a small state file, because the
-  image has no `amixer`: when it changes, and once at the daemon's start.
 - The card is found by its name (`/sys/class/sound/card*/id`), so a USB sound
   card beside it changes nothing.
 
 **When it does not work:** without the sound card the page is not listed, the
 Buzzer and Buttons pages offer no speaker, and the commands answer 503. The
 socket works after an OS update that brings the card. When another program holds
-the speaker or the microphone (each takes one program at a time), the page says
-so, and `error` in `audio` has the program's message.
+the speaker (it takes one program at a time), the page says so, and `error` in
+`audio` has the program's message.
 
 **With ESPHome:** not involved. Home Assistant plays on the speaker through the
 hub's API, with a token, as it does with infrared codes.
 
 **API:** `GET /audio`; `POST /audio/play` with `sound` or `rtttl`;
-`POST /audio/stop`; `POST /audio/mic` `{"on": true}`;
-`POST /audio/record`; `POST /audio/recording/play`; `DELETE /audio/recording`;
-`audio` in `/settings/hardware` (`volume`, `mute`, `mic_gain`, `events`).
+`POST /audio/stop`; `audio` in `/settings/hardware` (`volume`, `mute`, `events`).
 
 ## Ambient light
 
@@ -730,7 +709,7 @@ report an event.
 | Page | Level | Contents |
 |---|---|---|
 | Peripherals → Buzzer | simple; own melodies and recent activity in advanced | presets, Stop, event sounds, quiet hours, mute; full-size SMHUB only |
-| Peripherals → Audio | simple; recent activity in advanced | the speaker (volume, mute, test sound), sounds, event sounds with their place, the microphone (gain, level, test recording); full-size SMHUB only, where the OS has the sound card |
+| Peripherals → Audio | simple; recent activity in advanced | the speaker (volume, mute, test sound), sounds, event sounds with their place; full-size SMHUB only, where the OS has the sound card |
 | Peripherals → Lights | simple; recent activity and who drives each part in advanced | the ring (colour, brightness, effect, speed, hub signals), the LEDs, "all LEDs off", night mode |
 | Peripherals → Infrared remote | simple; "Listen for remotes", protocol send, export and import in advanced | learn, devices and codes, send, favourites, the Home Assistant snippet; full-size SMHUB only |
 | Peripherals → Buttons | simple | BTN1, BTN2 and RST drawn as on the case with their live state and last gesture; each button's gestures and actions; feedback |
@@ -783,16 +762,14 @@ On the development hub, with ESPHome 2026.5.3 on the second core:
 | Infrared learned from a Philips TV remote | `rc6_0`, code `0x58`, 39 pulses; afterwards the decoders off and no helper left |
 | Infrared sent and received by the same hub | one late pulse of about 230 µs per send (see "Infrared remote") |
 | BTN1 and BTN2 pressed | short presses reported about 0.4 s after the release, double and long presses as set; BTN2 held 6.5 s: nothing in the hub, and `smhub-reset-daemon` did nothing either; a short press set to the light ring turned it on and off |
-| The 3.5 mm socket with a plug in it, a test build of the OS with the sound card (Essential 1.01) | sounds are heard and no error shows. They come from the right side (see "Speaker and microphone"). Each sound begins and ends with a dull thump, which the driver makes when it switches the converter on and off |
+| The 3.5 mm socket with a plug in it, a test build of the OS with the sound card (Essential 1.01) | sounds are heard and no error shows. They come from the right side (see "Speaker"). Each sound begins and ends with a dull thump, which the driver makes when it switches the converter on and off |
 | The UPS overlay | applied offline with `fdtoverlay`, as in "UPS board"; marking and unmarking the board puts the overlay in and out of `uEnv.txt` |
 
 Not checked on hardware: a learned code sent to the device it came from; the
-LEDs and the buzzer driven by the hub itself; the buzzer heard by a person; a
-microphone on the 3.5 mm socket, its gain and level on a real one, and the CPU the
-socket's sounds take (checked with stand-ins for the programs, and
-in a virtual machine with the real `aplay`, `arecord` and `alsactl` on Linux's
-loop-back sound card, which is laid out like the hub's); the
-button actions that play a sound, send an infrared code or call an address; the
+LEDs and the buzzer driven by the hub itself; the buzzer heard by a person; the
+CPU the socket's sounds take (checked with a stand-in for `aplay`, and in a
+virtual machine with the real one on Linux's loop-back sound card, which is laid
+out like the hub's); the button actions that play a sound, send an infrared code or call an address; the
 UPS bus coming up after a restart with the overlay; a hub without the ESPHome
 firmware.
 

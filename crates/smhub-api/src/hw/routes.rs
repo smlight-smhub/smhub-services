@@ -80,38 +80,6 @@ pub async fn audio_stop(State(hub): State<AppState>, body: Option<Json<Stop>>) -
     Ok(Json(audio::state_json(&hub)))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Mic {
-    on: bool,
-}
-
-pub async fn audio_mic(State(hub): State<AppState>, Extension(c): Extension<Caller>, Json(b): Json<Mic>) -> ApiResult<Json<Value>> {
-    audio::require(&hub)?;
-    if b.on {
-        audio::listen(&hub, false, &c.label())?;
-    } else {
-        audio::mic_off(&hub);
-    }
-    Ok(Json(audio::state_json(&hub)))
-}
-
-pub async fn audio_record(State(hub): State<AppState>, Extension(c): Extension<Caller>) -> ApiResult<Json<Value>> {
-    audio::listen(&hub, true, &c.label())?;
-    Ok(Json(audio::state_json(&hub)))
-}
-
-pub async fn audio_recording_play(State(hub): State<AppState>, Extension(c): Extension<Caller>) -> ApiResult<Json<Value>> {
-    let out = audio::play_recording(&hub, &c.label()).await?;
-    Ok(Json(serde_json::to_value(out).map_err(Error::from)?))
-}
-
-pub async fn audio_recording_delete(State(hub): State<AppState>) -> ApiResult<Json<Value>> {
-    audio::require(&hub)?;
-    audio::forget_recording(&hub, None);
-    Ok(Json(audio::state_json(&hub)))
-}
-
 pub async fn light_patch(State(hub): State<AppState>, Extension(c): Extension<Caller>, Json(p): Json<light::LookPatch>) -> ApiResult<Json<Value>> {
     light::set(&hub, p, &c.label()).await?;
     Ok(Json(state_json(&hub)))

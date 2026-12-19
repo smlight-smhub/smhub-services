@@ -1,7 +1,7 @@
 # Verification
 
 How `smhub-services` and `smhub-ui` 2 (version 2.2.1, package version
-2.2.1-1) are checked, and what holds today: the checks,
+2.2.1-2) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -370,6 +370,29 @@ after the daemon had begun to watch it, 2.2.0 put itself right within 5 s.
 
 The fault was first seen on a second hub, after its update from 2.1.0-1 to
 2.1.1-1. Not checked: other orders of the two packages in one command.
+
+### 2.2.1-2: the check before the release
+
+The released packages. What needs a hub ran on the development hub with OS 1.0.2,
+in about 8 minutes; the rest ran on a computer, the browser tests there against
+stand-in hubs.
+
+| Check | Where | Result |
+|---|---|---|
+| Rust tests, lints, types, 30 languages | computer | 242 passed; no warnings |
+| Browser suite | stand-ins | phone 71 and desktop 71 passed, a Nano 28, OS 1.0.2 36; "live details are turned off and on" fails there, as a stand-in has no running programs, and passes on the hub |
+| `clickthrough.mjs`, the steps the change touches | stand-in | 11 checks, 0 failed, also with the page from the built package |
+| Sounds of all presets and three melodies | computer | the same samples as 2.2.1-1, 25,179,840 bytes |
+| Update from 2.2.1-1 and from 2.2.0-1 with the Apps page open, from a package feed, no `--force` | hub | 2.2.1-2 is offered; the page says "smhub-services updated to 2.2.1-2", then offers to load the new page |
+| The same with the version shown as before | stand-in | the page says that the update did not complete, although it did |
+| Volume, mute and event sounds saved by 2.2.1-1 | hub | the same after the update |
+| `api_write_test.py`, all 16 steps | hub | 129 checks, 0 failed |
+| `hardware_test.py` | hub | 33 checks, 0 failed |
+| Home, Apps, Updates, Peripherals, ESPHome and System in a browser at both levels, and the live details | hub | 25 passed, 2 skipped, none failed |
+| Settings, the apps table, the HTTPS entries and the package feeds afterwards | hub | as before |
+
+Not checked: the Audio page on a hub with a sound card, a restart of the hub,
+Nano and Nano MR hubs.
 
 ### 2.2.1: the complete check before the release
 
@@ -764,7 +787,7 @@ popovers (never drawn); Settings → Apps (no data, no save).
 | Hardware | 1.x | 2.0 |
 |---|---|---|
 | Infrared receiver and transmitter | no page | Peripherals → Infrared remote: learn, send, rename, export, listen for remotes; `/ir` for Home Assistant and scripts (with a token) |
-| 3.5 mm audio | no page | Peripherals → Audio: sounds and hub events on the speaker (the right side only), volume, mute, microphone; listed where the OS has the sound card, which OS 1.0.2 has not. Sounds heard on one hub with a test build of the OS |
+| 3.5 mm audio | no page | Peripherals → Audio: sounds and hub events on the speaker (the right side only), volume, mute; listed where the OS has the sound card, which OS 1.0.2 has not. Sounds heard on one hub with a test build of the OS |
 | Buzzer | a switch on the ESPHome page (it gives PWM3 to the second core) | the same switch; Peripherals → Buzzer: event sounds, quiet hours, mute, own melodies |
 | Light ring | a switch on the ESPHome page (SPI0) | the same switch; Peripherals → Lights: colour, brightness, effects, hub events, night mode |
 | User I2C, ADC1, ADC2 | the I2C switch on the ESPHome page; ADC overlays kept from settings, no switch | the same |

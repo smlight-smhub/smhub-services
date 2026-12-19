@@ -70,16 +70,3 @@
 .test > p {
   flex: 1 1 16rem;
 }
-
-.level {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-}
-
-.levelHead {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--s-2);
-  font-weight: var(--fw-medium);
-}

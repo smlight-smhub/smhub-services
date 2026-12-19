@@ -178,7 +178,7 @@ export const PAGES: PageDef[] = [
     group: 'peripherals',
     parent: 'peripherals',
     available: (s) => s.features.audio,
-    keywords: 'speaker microphone audio sound volume mute 3.5 mm jack socket headphones line out gain level record event sounds',
+    keywords: 'speaker audio sound volume mute 3.5 mm jack socket headphones line out event sounds',
     page: page(() => import('../pages/peripherals/Audio')),
   },
   {

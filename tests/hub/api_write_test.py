@@ -100,6 +100,13 @@ def t_basics():
     ok("cached 1.x UI's sign-in succeeds so it reloads (D51)", s == 200, f"status {s}")
     s, js, _, _ = call("GET", "/api/v2/system", expect=200)
     ok("system reports the UI version and setup flag", bool(js) and "ui_version" in js and "setup_needed" in js, f"{(js or {}).get('ui_version')} {(js or {}).get('setup_needed')}")
+    try:
+        with open("/var/lib/opkg/info/smhub-services.control", encoding="utf-8") as f:
+            package = next(l.split(":", 1)[1].strip() for l in f if l.startswith("Version:"))
+    except (OSError, StopIteration):
+        package = None
+    if package:
+        ok("system reports the installed package's version", bool(js) and js.get("core_version") == package, f"{(js or {}).get('core_version')} {package}")
     s, js, _, _ = call("GET", "/api/v2/session", expect=200)
     ok("open mode session", bool(js) and js.get("mode") == "open", json.dumps(js)[:120])
 

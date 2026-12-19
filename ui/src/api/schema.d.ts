@@ -3782,7 +3782,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The speaker and the microphone on the 3.5 mm socket now (also the `audio` resource)
+         * The speaker on the 3.5 mm socket now (also the `audio` resource)
          * @description Full-size SMHUB only (`features.audio`). On other models every command below answers 503, as it does where the hub's system has no driver for the socket (`available` false).
          */
         get: {
@@ -3903,166 +3903,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/audio/mic": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Turn the microphone on to show its level, or off
-         * @description It goes off by itself after 60 s; asking again makes it last 60 s from then. The level arrives in `mic` of the `audio` resource. The sound itself never leaves the hub: no call gives it out.
-         */
-        post: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody: {
-                content: {
-                    "application/json": {
-                        on: boolean;
-                    };
-                };
-            };
-            responses: {
-                /** @description Audio */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Audio"];
-                    };
-                };
-                default: components["responses"]["Error"];
-            };
-        };
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/audio/record": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Record the microphone for `record_ms`; 409 while a recording is being made
-         * @description For trying the microphone out. `recording` says when it is there. It is kept in memory for 5 minutes, replaces the one before, and can only be played on the hub's speaker.
-         */
-        post: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Audio */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Audio"];
-                    };
-                };
-                default: components["responses"]["Error"];
-            };
-        };
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/audio/recording": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Forget the recording */
-        delete: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Audio */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Audio"];
-                    };
-                };
-                default: components["responses"]["Error"];
-            };
-        };
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/audio/recording/play": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Play the recording on the speaker; 404 when there is none */
-        post: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description What happened to the request */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["PlayResult"];
-                    };
-                };
-                default: components["responses"]["Error"];
-            };
-        };
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/settings/hardware": {
         parameters: {
             query?: never;
@@ -4070,7 +3910,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Event sounds, quiet hours, night mode, signals, button actions, infrared listening, the speaker's volume and the microphone's gain */
+        /** Event sounds, quiet hours, night mode, signals, button actions, infrared listening and the speaker's volume */
         get: {
             parameters: {
                 query?: never;
@@ -4770,7 +4610,7 @@ export interface components {
             hostname: string;
             /** @description VERSION_ID from /etc/os-release; null when the OS does not say */
             os_version: string | null;
-            /** @description Version of smhubd */
+            /** @description Version of the installed smhub-services package, e.g. 2.2.1-2, read anew for each answer; smhubd's own version (2.2.1) where it is not installed as a package */
             core_version: string;
             /** @description Version of the installed smhub-ui package. nginx sends the UI's files without cache headers, so a browser can run an older UI from its cache; a UI built for another version reloads the page once. */
             ui_version?: string | null;
@@ -5561,7 +5401,7 @@ export interface components {
             activity: {
                 at: components["schemas"]["Timestamp"];
                 /** @enum {string} */
-                kind: "sound" | "speaker" | "mic" | "light" | "leds" | "ir_send" | "ir_received" | "button" | "find" | "signal";
+                kind: "sound" | "speaker" | "light" | "leds" | "ir_send" | "ir_received" | "button" | "find" | "signal";
                 detail: string;
                 by: string;
                 result: string;
@@ -5594,22 +5434,7 @@ export interface components {
             right_only: boolean;
             playing: components["schemas"]["SoundJob"] | null;
             queue: components["schemas"]["SoundJob"][];
-            mic: {
-                on: boolean;
-                /** @description When it goes off by itself */
-                until: string | null;
-                /** @description The highest peak of the last tenth of a second; 0 is the most the input takes */
-                level_db: number | null;
-                /** @description How much of the recording is made; null when none is being made */
-                recorded_ms: number | null;
-            };
-            /** @description Length of a recording */
-            record_ms: number;
-            recording: {
-                at: components["schemas"]["Timestamp"];
-                ms: number;
-            } | null;
-            /** @description Why the last sound did not play or the microphone did not open */
+            /** @description Why the last sound did not play */
             error: string | null;
         };
         EventSounds: {
@@ -5689,8 +5514,6 @@ export interface components {
                 volume: number;
                 /** @description Nothing plays on the speaker */
                 mute: boolean;
-                /** @description The microphone's gain in dB */
-                mic_gain: number;
                 /** @description The hub events that sound on the speaker; `sounds.events` are the buzzer's */
                 events: components["schemas"]["EventSounds"];
             };

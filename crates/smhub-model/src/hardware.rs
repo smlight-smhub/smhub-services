@@ -7,8 +7,7 @@
 use serde::Serialize;
 
 /// The 3.5 mm socket plays on the right output only, and the left one gets silence: on today's
-/// boards only the right side is heard with a normal plug (docs/peripherals.md, "Speaker and
-/// microphone").
+/// boards only the right side is heard with a normal plug (docs/peripherals.md, "Speaker").
 ///
 /// This is the one place that decides it: `pcm::Stream::fill` follows it, and so does the page's
 /// hint, through `right_only` of the `audio` resource.
@@ -151,7 +150,7 @@ pub struct ModelInfo {
     pub ambient_light: bool,
     pub buzzer: bool,
     pub ir: bool,
-    /// The 3.5 mm socket: a line output and a microphone input.
+    /// The 3.5 mm socket, a line output.
     pub audio: bool,
     /// The board has a microSD slot: SMHUB and Nano do, Nano MR does not, although
     /// every device tree enables `sdhci0`.

@@ -171,7 +171,7 @@ impl Default for LedSettings {
     }
 }
 
-/// The speaker and the microphone on the 3.5 mm socket (full-size SMHUB).
+/// The speaker on the 3.5 mm socket (full-size SMHUB).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AudioSettings {
@@ -179,15 +179,13 @@ pub struct AudioSettings {
     pub volume: u32,
     /// Nothing plays on the speaker.
     pub mute: bool,
-    /// The microphone's gain in dB: 0 to 48 in steps of 2, as the converter takes it.
-    pub mic_gain: u32,
     /// The hub events that sound on the speaker (`sounds.events` are the buzzer's).
     pub events: EventSounds,
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { volume: 50, mute: false, mic_gain: 0, events: EventSounds::default() }
+        Self { volume: 50, mute: false, events: EventSounds::default() }
     }
 }
 
@@ -264,7 +262,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// What is about the speaker and the microphone, which only the full-size SMHUB has.
+    /// What is about the speaker, which only the full-size SMHUB has.
     fn audio_part(&self) -> (&AudioSettings, [Output; 6]) {
         let outputs = |b: &ButtonSettings| [b.short.output, b.double.output, b.long.output];
         let ([a, b, c], [d, e, f]) = (outputs(&self.button), outputs(&self.button2));
@@ -280,9 +278,6 @@ impl Settings {
         }
         if !(1..=100).contains(&self.audio.volume) {
             return Err(Error::invalid("audio.volume", "1 to 100"));
-        }
-        if self.audio.mic_gain > 48 || !self.audio.mic_gain.is_multiple_of(2) {
-            return Err(Error::invalid("audio.mic_gain", "0 to 48 dB in steps of 2"));
         }
         if self.sounds.melodies.len() > 32 {
             return Err(Error::invalid("sounds.melodies", "at most 32 melodies"));
@@ -338,8 +333,7 @@ pub fn merge(base: &mut Value, patch: &Value) {
 #[derive(Debug, Clone, Serialize)]
 pub struct Activity {
     pub at: String,
-    /// `sound`, `speaker`, `mic`, `light`, `leds`, `ir_send`, `ir_received`, `button`, `find`,
-    /// `signal`
+    /// `sound`, `speaker`, `light`, `leds`, `ir_send`, `ir_received`, `button`, `find`, `signal`
     pub kind: &'static str,
     pub detail: String,
     pub by: String,
@@ -545,16 +539,9 @@ pub async fn patch_settings(hub: &AppState, patch: &Value) -> Result<Value> {
     merge(&mut merged, patch);
     let next: Settings = serde_json::from_value(merged).map_err(|e| Error::bad(format!("settings: {e}")))?;
     next.validate()?;
-    let (same_audio, gain) = {
-        let st = lock(&hub.hw.st);
-        (st.settings.audio_part() == next.audio_part(), st.settings.audio.mic_gain)
-    };
+    let same_audio = lock(&hub.hw.st).settings.audio_part() == next.audio_part();
     if !same_audio && !hub.sys.model().audio {
         return Err(Error::Unavailable(audio::NO_SOCKET.into()));
-    }
-    // before it is saved: a gain the converter did not take is not kept
-    if gain != next.audio.mic_gain && hub.sys.sound_card() {
-        hub.sys.mic_gain(next.audio.mic_gain).await?;
     }
     let text = serde_json::to_string(&next)?;
     hub.store.run(move |db| db.set_hub_setting("hardware", &text)).await?;
@@ -797,9 +784,9 @@ mod tests {
         assert!(bad.validate().is_err());
         bad.button.long = Action { action: "play_sound".into(), preset: Some("doorbell".into()), ..Action::default() };
         assert!(bad.validate().is_ok());
-        for (volume, mic_gain, ok) in [(1, 0, true), (100, 48, true), (0, 0, false), (101, 0, false), (50, 3, false), (50, 50, false)] {
-            let audio = AudioSettings { volume, mic_gain, ..AudioSettings::default() };
-            assert_eq!(Settings { audio, ..Settings::default() }.validate().is_ok(), ok, "{volume} {mic_gain}");
+        for (volume, ok) in [(1, true), (100, true), (0, false), (101, false)] {
+            let audio = AudioSettings { volume, ..AudioSettings::default() };
+            assert_eq!(Settings { audio, ..Settings::default() }.validate().is_ok(), ok, "{volume}");
         }
     }
 

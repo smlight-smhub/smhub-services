@@ -420,7 +420,7 @@ const steps = {
     check('esphome: restart accepted', true);
   },
 
-  // Makes sounds on the 3.5 mm socket and turns the microphone on for some seconds.
+  // Makes sounds on the 3.5 mm socket.
   async audio() {
     const before = (await api.get('/settings/hardware')).audio;
     const events = (await api.get('/settings/hardware')).sounds.events;
@@ -433,7 +433,6 @@ const steps = {
     }
     await open('/peripherals/audio');
     const speaker = page.locator('#speaker');
-    const mic = page.locator('#microphone');
     const settings = async () => (await api.get('/settings/hardware')).audio;
     await speaker.getByLabel('Volume').fill('30');
     await page.waitForTimeout(800);
@@ -463,25 +462,7 @@ const steps = {
     await page.waitForTimeout(800);
     s = await api.get('/settings/hardware');
     check('audio: an event on the speaker only', !s.sounds.events.failed && s.audio.events.failed);
-    await mic.getByLabel('Microphone gain').fill('20');
-    await page.waitForTimeout(1200);
-    check('audio: gain saved', (await settings()).mic_gain === 20);
-    await mic.getByRole('button', { name: 'Show the level' }).click();
-    check('audio: the level shows', await mic.getByRole('meter').waitFor({ timeout: 8000 }).then(() => true, () => false));
-    await mic.getByRole('button', { name: /^Record/ }).click();
-    check('audio: a recording is made', await mic.getByRole('button', { name: 'Play it' }).waitFor({ timeout: 12000 }).then(() => true, () => false));
-    await mic.getByRole('button', { name: 'Play it' }).click();
-    check('audio: the recording plays', await speaker.getByText(/Playing Test recording/).waitFor({ timeout: 5000 }).then(() => true, () => false));
     await shot('audio');
-    await mic.getByRole('button', { name: 'Delete the recording' }).click();
-    await mic.getByRole('button', { name: 'Play it' }).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
-    check('audio: the recording is gone', (await api.get('/audio')).recording === null);
-    // the microphone is still on from "Show the level": leaving the page turns it off
-    if (!(await api.get('/audio')).mic.on) await mic.getByRole('button', { name: 'Show the level' }).click();
-    await page.waitForTimeout(800);
-    await page.getByRole('link', { name: 'Peripherals' }).first().click();
-    await page.waitForTimeout(1500);
-    check('audio: leaving the page turns the microphone off', (await api.get('/audio')).mic.on === false);
     await api.patch('/settings/hardware', { audio: before, sounds: { events } });
     check('audio: settings put back', JSON.stringify(await settings()) === JSON.stringify(before));
   },

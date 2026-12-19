@@ -65,9 +65,9 @@ export function EspNotice({ hw, owners }: { hw: Hardware; owners: Owner[] }) {
   );
 }
 
-/** A sound's name: a preset's, a melody's own, or the test recording. */
+/** A sound's name: a preset's, or a melody's own. */
 export function soundName(label: string): string {
-  return label === 'recording' ? t('audio.recordingName') : tx(`hw.preset.${label}`, label);
+  return tx(`hw.preset.${label}`, label);
 }
 
 /** What plays now, who started it, and how many sounds wait. */

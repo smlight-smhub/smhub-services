@@ -15,7 +15,7 @@ pub const LISTS: &str = "/var/lib/opkg/lists";
 pub const STATUS: &str = "/var/lib/opkg/status";
 pub const INFO: &str = "/var/lib/opkg/info";
 /// This daemon's own package.
-const OWN: &str = "smhub-services";
+pub const OWN: &str = "smhub-services";
 pub const FLAGS: &str = "/opt/share/services";
 pub const OPKG_LOG: &str = "/var/log/opkg.log";
 pub const OPKG_CONF: &str = "/etc/opkg.conf";
@@ -296,6 +296,14 @@ impl Sys {
     /// A file of the package's control data, e.g. `postinst`.
     pub fn package_info_file(&self, name: &str, file: &str) -> PathBuf {
         self.p(&format!("{INFO}/{name}.{file}"))
+    }
+
+    /// An installed package's version, from its control file. `None` without the file, and while
+    /// it names no version or its `Version` line is not finished.
+    pub fn package_version(&self, name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.package_info_file(name, "control")).ok()?;
+        let line = text.split_inclusive('\n').find_map(|l| l.strip_prefix("Version:"))?;
+        line.strip_suffix('\n').map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
     }
 
     /// The package's icon file named in its schema (`system.icons.<kind>`), inside `/opt/<name>`.

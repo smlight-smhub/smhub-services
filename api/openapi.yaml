@@ -1664,7 +1664,7 @@ paths:
   /audio:
     get:
       tags: [hardware]
-      summary: The speaker and the microphone on the 3.5 mm socket now (also the `audio` resource)
+      summary: The speaker on the 3.5 mm socket now (also the `audio` resource)
       description: >
         Full-size SMHUB only (`features.audio`). On other models every command below
         answers 503, as it does where the hub's system has no driver for the socket
@@ -1718,76 +1718,10 @@ paths:
               schema: { $ref: "#/components/schemas/Audio" }
         default: { $ref: "#/components/responses/Error" }
 
-  /audio/mic:
-    post:
-      tags: [hardware]
-      summary: Turn the microphone on to show its level, or off
-      description: >
-        It goes off by itself after 60 s; asking again makes it last 60 s from then.
-        The level arrives in `mic` of the `audio` resource. The sound itself never
-        leaves the hub: no call gives it out.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [on]
-              additionalProperties: false
-              properties:
-                on: { type: boolean }
-      responses:
-        "200":
-          description: Audio
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Audio" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /audio/record:
-    post:
-      tags: [hardware]
-      summary: Record the microphone for `record_ms`; 409 while a recording is being made
-      description: >
-        For trying the microphone out. `recording` says when it is there. It is kept in
-        memory for 5 minutes, replaces the one before, and can only be played on the
-        hub's speaker.
-      responses:
-        "200":
-          description: Audio
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Audio" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /audio/recording:
-    delete:
-      tags: [hardware]
-      summary: Forget the recording
-      responses:
-        "200":
-          description: Audio
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Audio" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /audio/recording/play:
-    post:
-      tags: [hardware]
-      summary: Play the recording on the speaker; 404 when there is none
-      responses:
-        "200":
-          description: What happened to the request
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PlayResult" }
-        default: { $ref: "#/components/responses/Error" }
-
   /settings/hardware:
     get:
       tags: [hardware]
-      summary: Event sounds, quiet hours, night mode, signals, button actions, infrared listening, the speaker's volume and the microphone's gain
+      summary: Event sounds, quiet hours, night mode, signals, button actions, infrared listening and the speaker's volume
       responses:
         "200":
           description: Settings
@@ -2132,7 +2066,12 @@ components:
         device_id: { type: [string, "null"], description: UUID from the EEPROM }
         hostname: { type: string }
         os_version: { type: [string, "null"], description: "VERSION_ID from /etc/os-release; null when the OS does not say" }
-        core_version: { type: string, description: Version of smhubd }
+        core_version:
+          type: string
+          description: >
+            Version of the installed smhub-services package, e.g. 2.2.1-2, read anew for
+            each answer; smhubd's own version (2.2.1) where it is not installed as a
+            package
         ui_version:
           type: [string, "null"]
           description: >
@@ -3178,7 +3117,7 @@ components:
             required: [at, kind, detail, by, result]
             properties:
               at: { $ref: "#/components/schemas/Timestamp" }
-              kind: { type: string, enum: [sound, speaker, mic, light, leds, ir_send, ir_received, button, find, signal] }
+              kind: { type: string, enum: [sound, speaker, light, leds, ir_send, ir_received, button, find, signal] }
               detail: { type: string }
               by: { type: string }
               result: { type: string }
@@ -3205,7 +3144,7 @@ components:
 
     Audio:
       type: object
-      required: [available, right_only, playing, queue, mic, record_ms, recording, error]
+      required: [available, right_only, playing, queue, error]
       properties:
         available: { type: boolean, description: The hub has the socket and its system a driver for it }
         right_only:
@@ -3215,28 +3154,7 @@ components:
             true on today's boards
         playing: { oneOf: [{ $ref: "#/components/schemas/SoundJob" }, { type: "null" }] }
         queue: { type: array, items: { $ref: "#/components/schemas/SoundJob" } }
-        mic:
-          type: object
-          required: [on, until, level_db, recorded_ms]
-          properties:
-            on: { type: boolean }
-            until: { type: [string, "null"], description: When it goes off by itself }
-            level_db:
-              type: [number, "null"]
-              minimum: -90
-              maximum: 0
-              description: The highest peak of the last tenth of a second; 0 is the most the input takes
-            recorded_ms: { type: [integer, "null"], description: How much of the recording is made; null when none is being made }
-        record_ms: { type: integer, description: Length of a recording }
-        recording:
-          oneOf:
-            - type: object
-              required: [at, ms]
-              properties:
-                at: { $ref: "#/components/schemas/Timestamp" }
-                ms: { type: integer }
-            - type: "null"
-        error: { type: [string, "null"], description: Why the last sound did not play or the microphone did not open }
+        error: { type: [string, "null"], description: Why the last sound did not play }
 
     EventSounds:
       type: object
@@ -3346,11 +3264,10 @@ components:
         audio:
           type: object
           description: The 3.5 mm socket. Changing it on a model without one answers 503
-          required: [volume, mute, mic_gain, events]
+          required: [volume, mute, events]
           properties:
             volume: { type: integer, minimum: 1, maximum: 100 }
             mute: { type: boolean, description: Nothing plays on the speaker }
-            mic_gain: { type: integer, minimum: 0, maximum: 48, multipleOf: 2, description: "The microphone's gain in dB" }
             events:
               $ref: "#/components/schemas/EventSounds"
               description: The hub events that sound on the speaker; `sounds.events` are the buzzer's

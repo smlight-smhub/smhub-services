@@ -691,33 +691,28 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
 ### D63. The 3.5 mm socket through the OS's own ALSA programs, with samples made here
 
 - **Decision:** the daemon plays on the socket by handing finished samples to
-  `aplay` and listens through `arecord`, both started for one sound or one use
-  of the microphone. It makes the samples itself from the buzzer's melodies and
-  sets the volume in them. The microphone's gain is set with `alsactl`. The
-  speaker follows the buzzer's rules (one module of queue rules, D54) with its
-  own queue, and every event on it is off until the user turns it on. The
-  microphone is on only while somebody shows its level or records the test, and
-  no API call gives out what it hears. Every sound plays on the right output and
-  the left one gets silence, as long as the hardware table says so
+  `aplay`, started for one sound. It makes the samples itself from the buzzer's
+  melodies and sets the volume in them. The speaker follows the buzzer's rules
+  (one module of queue rules, D54) with its own queue, and every event on it is
+  off until the user turns it on. Every sound plays on the right output and the
+  left one gets silence, as long as the hardware table says so
   (`SOCKET_RIGHT_ONLY`); the page has one test sound and says that only the right
-  side is heard. About which microphone works it says nothing until one has been
-  tried.
-- **Why:** the programs are in the image and their parts are the standard (1);
-  nothing runs between sounds (2, 3); no sound files take flash (5). The
-  converter has no volume of its own, and ALSA's `softvol` would need a
-  configuration file on the hub, which other programs would then share. A hub
-  is in somebody's home: a microphone that the network can listen to must not
-  come with an update. On today's boards only
+  side is heard. There is no microphone: none has been shown to work at the
+  socket.
+- **Why:** the program is in the image and its part is the standard (1); nothing
+  runs between sounds (2, 3); no sound files take flash (5). The converter has no
+  volume of its own, and ALSA's `softvol` would need a configuration file on the
+  hub, which other programs would then share. On today's boards only
   the right side is heard with a normal plug, so a "Left" button would look like a
   fault. The hub's sounds are the same for both sides: nothing is lost.
 - **Rejected:** an ALSA library (the daemon is static, and ALSA's library loads
   its parts at run time; talking to the devices directly needs `unsafe`);
-  decoding and streaming in the daemon (a player is an app); offering the
-  recording as a download; a choice of the output in the API.
-- **Check:** in a virtual machine with the real programs on Linux's loop-back
-  sound card: sides, pitch, length, volume, sounds in a row, a busy device, the
-  level, the recording and the gain. On a hub with a test build of the OS, heard
-  at the socket: the sounds, and which side is silent. Not checked: a microphone.
+  decoding and streaming in the daemon (a player is an app); a choice of the
+  output in the API.
+- **Check:** in a virtual machine with the real `aplay` on Linux's loop-back sound
+  card: sides, pitch, length, volume, sounds in a row and a busy device. On a hub
+  with a test build of the OS, heard at the socket: the sounds, and which side is
+  silent.
 
 ### D64. A version of the hub's packages may need a newer OS, and says so
 

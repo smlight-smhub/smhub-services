@@ -165,7 +165,7 @@ connections only there.
 | `updates` | OS releases, the release channel, installing an OS update |
 | `metrics` | CPU, the processor's temperature where the OS has its sensor, memory, storage, load, uptime; with "Live app and network details" on (D62), traffic per interface, and memory and CPU per service |
 | `operations` | work that takes time, and its progress |
-| `hardware`, `audio`, `ir`, `ups` | the buzzer, the light ring, the LEDs and the buttons; the speaker and the microphone; infrared; the UPS board ([peripherals.md](peripherals.md)) |
+| `hardware`, `audio`, `ir`, `ups` | the buzzer, the light ring, the LEDs and the buttons; the speaker; infrared; the UPS board ([peripherals.md](peripherals.md)) |
 | `settings/…` | hub name and time zone, the time zone list, the MQTT broker and its users, USB, SSH and its keys, the serial bridge, ESPHome, backups, hardware |
 | `backups`, `uploads`, `files`, `logs` | backups and the factory backup, upload pieces, the file manager, log history |
 
@@ -408,7 +408,6 @@ in `crates/smhub-api/src/state.rs` (`limits`).
 | ESPHome API connection | 1; 32 commands and 64 events waiting; 256 entities; reconnects after 1–60 s; the hub pings after 30 s of quiet; silence of 90 s ends it |
 | Buzzer | 16 sounds waiting; the same sound not within 1 s; 60 s of sound a minute; an event sound waits at most 10 s; a melody at most 512 characters, 256 notes, 30 s |
 | Speaker | the buzzer's limits, with a queue of its own; sound made 50 ms at a time; a player that has not ended 5 s after its sound is stopped |
-| Microphone | on for 60 s, or for a recording of 5 s (480 KB, in memory for 5 minutes, one at a time); five levels a second, only while it is on |
 | Light ring | one renderer, 25 frames a second only while something moves |
 | Infrared | 256 saved codes, an import included; 32 sends waiting, 5 a second; learning 30 s, one at a time; a raw code at most 1,024 timings and 2 s; one `ir-keytable` line kept up to 256 bytes |
 | Buttons | one reader of the key events; 16 events read at a time and 16 waiting; a double press within 400 ms; a long press from 1 s, BTN2's at most 3 s |
@@ -554,10 +553,10 @@ before it. The package version follows the convention of Debian and opkg, where
 
 | Where | Test version | Release |
 |---|---|---|
-| The name: GitHub releases, the version the UI shows | `2.0.0-beta.1`, `2.0.0-rc.1` | `2.0.0` |
+| The name: GitHub releases | `2.0.0-beta.1`, `2.0.0-rc.1` | `2.0.0` |
 | Git tag | `v2.0.0-beta.1` | `v2.0.0` |
 | `version` in `Cargo.toml` and `ui/package.json` | `2.0.0-beta.1` | `2.0.0` |
-| `Version` in `packaging/*/CONTROL/control` | `2.0.0~beta.1-1` | `2.0.0-1` |
+| `Version` in `packaging/*/CONTROL/control`, and the version the UI shows | `2.0.0~beta.1-1` | `2.0.0-1` |
 | Top heading of `packaging/*/CONTROL/CHANGELOG.md` | `## v2.0.0~beta.1-1` | `## v2.0.0-1` |
 | GitHub release | pre-release | release |
 
@@ -567,8 +566,12 @@ before it. The package version follows the convention of Debian and opkg, where
   `opkg compare-versions` on a hub confirms; the daemon's own comparison of
   package versions orders them the same way.
 - The number after the last `-` counts builds of the same version: it goes up
-  when only the packaging changes, and a new version starts at `-1`.
+  when only the packaging changes, and a new version starts at `-1`. 2.2.1-2 is
+  an exception: its code differs from 2.2.1-1's.
 - `beta.1` has a dot so that `beta.10` sorts after `beta.9`.
+- The UI shows the installed package's version (`core_version` in `system`), not
+  the program's: the page compares it before and after an update of the hub to
+  say whether it worked, also between two builds of one version.
 - The changelogs carry the package version because SMLIGHT's package builder
   checks that the top changelog entry matches `Version` in `control`. It does
   not publish a package whose version contains `~dev`.

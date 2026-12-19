@@ -2,7 +2,7 @@
 // whole `hardware` resource, which replaces the live copy at once; the event
 // connection then keeps it current.
 import { api } from '../api/client';
-import type { Audio, Hardware, LightPatch, PlayResult } from '../api/types';
+import type { Hardware, LightPatch, PlayResult } from '../api/types';
 import { t, tx } from '../text/i18n';
 import { errorText } from './save';
 import { setLive } from './store';
@@ -56,22 +56,12 @@ export const setLight = (body: LightPatch) => run(() => api.patch('/hardware/lig
 export const setLeds = (body: { power?: boolean; blue?: boolean }) => run(() => api.patch('/hardware/leds', { body }));
 export const findHub = (on: boolean) => run(() => api.post('/hardware/find', { body: { on } }));
 
-// The speaker and the microphone on the 3.5 mm socket: each answers the whole `audio` resource.
-async function runAudio(fn: () => Promise<Audio>): Promise<Audio | undefined> {
+/** Play a sound on the speaker on the 3.5 mm socket. */
+export const playOnSpeaker = (body: { sound?: string; rtttl?: string }) => ask(() => api.post('/audio/play', { body }));
+export async function stopSpeaker(): Promise<void> {
   try {
-    const r = await fn();
-    setLive('audio', r);
-    return r;
+    setLive('audio', await api.post('/audio/stop', { body: { clear: true } }));
   } catch (e) {
     toast({ text: errorText(e), tone: 'danger' });
-    return undefined;
   }
 }
-
-/** Play a sound on the speaker. */
-export const playOnSpeaker = (body: { sound?: string; rtttl?: string }) => ask(() => api.post('/audio/play', { body }));
-export const playRecording = () => ask(() => api.post('/audio/recording/play'));
-export const stopSpeaker = () => runAudio(() => api.post('/audio/stop', { body: { clear: true } }));
-export const setMic = (on: boolean) => runAudio(() => api.post('/audio/mic', { body: { on } }));
-export const recordMic = () => runAudio(() => api.post('/audio/record'));
-export const forgetRecording = () => runAudio(() => api.del('/audio/recording'));
