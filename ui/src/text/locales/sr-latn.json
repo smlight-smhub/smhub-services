@@ -966,6 +966,8 @@
   "mqtt.anonymousDesc": "Svako ko može da se poveže sme da objavljuje poruke i da se pretplaćuje.",
   "mqtt.anonymousOn": "Lozinka nije potrebna",
   "mqtt.anonymousOff": "Potreban je nalog brokera",
+  "mqtt.shutOut": "Niko ne može da se poveže",
+  "mqtt.shutOutText": "Broker traži lozinku, ali nema naloga. Dodajte nalog ili uključite „{setting}“.",
   "mqtt.anonymousOffTitle": "Tražiti lozinku od svakog klijenta?",
   "mqtt.anonymousOffBody": "Aplikacije na čvorištu koje se povezuju bez lozinke, kao što je Zigbee2MQTT u podrazumevanoj instalaciji, prestaće da rade dok im u podešavanjima ne zadate nalog brokera.",
   "mqtt.anonymousOffConfirm": "Traži lozinku",

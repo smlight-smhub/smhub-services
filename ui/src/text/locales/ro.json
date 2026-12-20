@@ -966,6 +966,8 @@
   "mqtt.anonymousDesc": "Oricine se poate conecta poate publica și se poate abona.",
   "mqtt.anonymousOn": "Nu este necesară parola",
   "mqtt.anonymousOff": "Este necesar un cont de broker",
+  "mqtt.shutOut": "Nimeni nu se poate conecta",
+  "mqtt.shutOutText": "Brokerul cere o parolă, dar nu are conturi. Adăugați un cont sau activați „{setting}”.",
   "mqtt.anonymousOffTitle": "Cereți parolă de la fiecare client?",
   "mqtt.anonymousOffBody": "Aplicațiile de pe hub care se conectează fără parolă, cum ar fi Zigbee2MQTT în forma instalată, nu mai funcționează până când nu le dați un cont de broker în setările lor.",
   "mqtt.anonymousOffConfirm": "Cereți parolă",

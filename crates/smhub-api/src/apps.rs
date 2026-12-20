@@ -258,6 +258,22 @@ pub async fn sync(hub: &AppState, only: Option<String>) -> Result<BTreeMap<Strin
     Ok(seen)
 }
 
+/// Once per hub, at start: a broker that 1.x left so that nobody can connect serves the hub's own
+/// apps again (`Sys::repair_mqtt`, D53). Only once, because "ask for a password" may also be
+/// chosen here before the first account is added.
+pub async fn repair_broker(hub: &AppState) -> Result<()> {
+    const DONE: &str = "mqtt_checked";
+    let (done, page) = hub.store.run(|db| Ok((db.meta(DONE)?, db.page_settings("mqtt")?))).await?;
+    if done.is_some() {
+        return Ok(());
+    }
+    if let Some(saved) = hub.sys.repair_mqtt(&page).await? {
+        tracing::info!("the MQTT broker asked for a password and had no accounts; it now serves the hub's own apps without one");
+        hub.store.run(move |db| db.save_page_settings("mqtt", "Mosquitto MQTT Broker", &saved)).await?;
+    }
+    hub.store.run(|db| db.set_meta(DONE, "1")).await
+}
+
 /// At start: give back the apps' settings files that 2.0.3 left to root when it saved them, so the
 /// app can read its file at its next start.
 pub async fn repair_config_owners(hub: &AppState) -> Result<()> {
@@ -844,13 +860,19 @@ pub async fn save_settings(hub: &AppState, name: &str, body: Map<String, Value>)
     // in the app's files an empty value removes the key
     let typed_values: Vec<(String, Value)> =
         typed_values.into_iter().map(|(k, v)| if v.is_null() { (k, Value::String(String::new())) } else { (k, v) }).collect();
-    let id = row.id;
-    hub.store.run(move |db| db.save_app_settings(id, &db_values)).await?;
     let mut registry = registry_for(hub, name, row.id).await?;
     if registry.is_empty() {
         sync(hub, Some(name.to_owned())).await?;
         registry = registry_for(hub, name, row.id).await?;
     }
+    // before anything is saved, so the database and the file say the same
+    for (src, sets) in &registry {
+        if let Some((k, _)) = typed_values.iter().find(|(k, v)| sets.iter().any(|s| &s.name == k) && !smhub_sys::appconfig::fits(&src.provider, v)) {
+            return Err(Error::invalid(k, "must be on one line"));
+        }
+    }
+    let id = row.id;
+    hub.store.run(move |db| db.save_app_settings(id, &db_values)).await?;
     for (src, sets) in &registry {
         let mine: Vec<(String, Value)> = typed_values.iter().filter(|(k, _)| sets.iter().any(|s| &s.name == k)).cloned().collect();
         if !mine.is_empty() {

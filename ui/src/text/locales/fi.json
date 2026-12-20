@@ -947,6 +947,8 @@
   "mqtt.anonymousDesc": "Kuka tahansa, joka voi yhdistää, voi julkaista ja tilata viestejä.",
   "mqtt.anonymousOn": "Salasanaa ei tarvita",
   "mqtt.anonymousOff": "Välittäjän tili tarvitaan",
+  "mqtt.shutOut": "Kukaan ei voi muodostaa yhteyttä",
+  "mqtt.shutOutText": "Välittäjä vaatii salasanan, mutta sillä ei ole tilejä. Lisää tili tai ota käyttöön ”{setting}”.",
   "mqtt.anonymousOffTitle": "Kysytäänkö salasanaa jokaiselta asiakkaalta?",
   "mqtt.anonymousOffBody": "Keskittimen sovellukset, jotka yhdistävät ilman salasanaa (kuten Zigbee2MQTT oletusasennuksessa), lakkaavat toimimasta, kunnes annat niille välittäjän tilin niiden asetuksissa.",
   "mqtt.anonymousOffConfirm": "Kysy salasanaa",

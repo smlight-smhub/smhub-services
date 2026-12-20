@@ -20,6 +20,7 @@ import { Markdown } from '../../kit/Markdown';
 import { Facts, Page } from '../../kit/Page';
 import { Dot } from '../../kit/Status';
 import c from '../common.module.css';
+import { firmwareName } from './firmware-name';
 
 const IEEE = /^[0-9A-Fa-f]{16}$/;
 
@@ -175,7 +176,11 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
               variant="cards"
               value={version}
               onValue={setVersion}
-              options={list.map((f) => ({ value: f.version, label: f.version, hint: f.dev ? t('radio.devBuild') : f === newest ? t('radio.newest') : undefined }))}
+              options={list.map((f) => ({
+                value: f.version,
+                label: f.version,
+                hint: [firmwareName(f.notes, f.version), f.dev ? t('radio.devBuild') : f === newest && t('radio.newest')].filter(Boolean).join(' · ') || undefined,
+              }))}
             />
           )}
           {chosen?.notes && (

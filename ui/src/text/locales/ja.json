@@ -928,6 +928,8 @@
   "mqtt.anonymousDesc": "接続できれば誰でもパブリッシュとサブスクライブができます。",
   "mqtt.anonymousOn": "パスワードは不要です",
   "mqtt.anonymousOff": "ブローカーのアカウントが必要です",
+  "mqtt.shutOut": "だれも接続できません",
+  "mqtt.shutOutText": "ブローカーはパスワードを求めますが、アカウントがありません。アカウントを追加するか、「{setting}」をオンにしてください。",
   "mqtt.anonymousOffTitle": "すべてのクライアントにパスワードを要求しますか？",
   "mqtt.anonymousOffBody": "パスワードなしで接続しているハブ上のアプリ（インストール直後のZigbee2MQTTなど）は、設定でブローカーのアカウントを指定するまで動作しなくなります。",
   "mqtt.anonymousOffConfirm": "パスワードを要求",

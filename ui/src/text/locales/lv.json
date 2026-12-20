@@ -966,6 +966,8 @@
   "mqtt.anonymousDesc": "Ikviens, kas var savienoties, drīkst publicēt un abonēt.",
   "mqtt.anonymousOn": "Parole nav vajadzīga",
   "mqtt.anonymousOff": "Vajadzīgs brokera konts",
+  "mqtt.shutOut": "Neviens nevar pieslēgties",
+  "mqtt.shutOutText": "Brokeris prasa paroli, bet tam nav kontu. Pievienojiet kontu vai ieslēdziet “{setting}”.",
   "mqtt.anonymousOffTitle": "Prasīt paroli katram klientam?",
   "mqtt.anonymousOffBody": "Centrmezgla lietotnes, kas savienojas bez paroles, piemēram, Zigbee2MQTT pēc instalēšanas, pārstās darboties, līdz to iestatījumos norādīsiet brokera kontu.",
   "mqtt.anonymousOffConfirm": "Prasīt paroli",

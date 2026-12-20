@@ -928,6 +928,8 @@
   "mqtt.anonymousDesc": "任何能连接的人都可以发布和订阅消息。",
   "mqtt.anonymousOn": "无需密码",
   "mqtt.anonymousOff": "需要 MQTT 账户",
+  "mqtt.shutOut": "没有人能连接",
+  "mqtt.shutOutText": "MQTT 代理要求密码，但没有任何账户。请添加账户，或开启“{setting}”。",
   "mqtt.anonymousOffTitle": "要让每个客户端都使用密码吗？",
   "mqtt.anonymousOffBody": "网关上不使用密码连接的应用（例如按默认方式安装的 Zigbee2MQTT）将停止工作，直到你在其设置中为它们提供 MQTT 账户。",
   "mqtt.anonymousOffConfirm": "要求密码",

@@ -985,6 +985,8 @@
   "mqtt.anonymousDesc": "Vsak, ki se lahko poveže, lahko objavlja in se naroča na teme.",
   "mqtt.anonymousOn": "Geslo ni potrebno",
   "mqtt.anonymousOff": "Potreben je račun posrednika",
+  "mqtt.shutOut": "Nihče se ne more povezati",
+  "mqtt.shutOutText": "Posrednik zahteva geslo, vendar nima računov. Dodajte račun ali vklopite »{setting}«.",
   "mqtt.anonymousOffTitle": "Želite od vsakega odjemalca zahtevati geslo?",
   "mqtt.anonymousOffBody": "Aplikacije na središču, ki se povezujejo brez gesla, na primer Zigbee2MQTT ob namestitvi, ne bodo delovale, dokler jim v njihovih nastavitvah ne dodelite računa posrednika.",
   "mqtt.anonymousOffConfirm": "Zahtevaj geslo",

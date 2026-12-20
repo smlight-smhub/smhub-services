@@ -985,6 +985,8 @@
   "mqtt.anonymousDesc": "Bet kas, kas gali prisijungti, gali skelbti ir prenumeruoti.",
   "mqtt.anonymousOn": "Slaptažodžio nereikia",
   "mqtt.anonymousOff": "Reikia brokerio paskyros",
+  "mqtt.shutOut": "Niekas negali prisijungti",
+  "mqtt.shutOutText": "Brokeris prašo slaptažodžio, bet neturi paskyrų. Pridėkite paskyrą arba įjunkite „{setting}“.",
   "mqtt.anonymousOffTitle": "Prašyti slaptažodžio iš kiekvieno kliento?",
   "mqtt.anonymousOffBody": "Centralės programos, kurios jungiasi be slaptažodžio, pvz., Zigbee2MQTT su pradiniais nustatymais, nustos veikti, kol jų nustatymuose nenurodysite brokerio paskyros.",
   "mqtt.anonymousOffConfirm": "Prašyti slaptažodžio",

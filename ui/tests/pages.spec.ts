@@ -400,7 +400,13 @@ test.describe('shell', () => {
     const at = radios.findIndex((r: { protocols: string[] }) => !r.protocols.includes('zwave'));
     // answered here: what the server offers changes
     await page.route('**/api/v2/radios/*/firmware*', (route) =>
-      route.fulfill({ json: [{ version: '9.2', notes: null, dev: true }, { version: '9.1', notes: null, dev: false }, { version: '9.0', notes: null, dev: false }] }),
+      route.fulfill({
+        json: [
+          { version: '9.2', notes: "For 'adapter: ember' adapter settings in Z2M!<br>SDK 9.2.0.0", dev: true },
+          { version: '9.1', notes: '<b>ZEROSTACK v1.0.4, release 20261218 PRODUCTION RELEASE</b><br><a href="https://smlight.tech">Description</a>', dev: false },
+          { version: '9.0', notes: '[Default] Coordinator firmware', dev: false },
+        ],
+      }),
     );
     for (const level of ['simple', 'advanced'] as const) {
       await setPrefs(request, { level });
@@ -420,9 +426,30 @@ test.describe('shell', () => {
       await expect(versions, level).toHaveCount(3);
       // a test build is there, but a release is what is chosen at first
       await expect(dialog.getByRole('radio', { name: /^9\.1/ })).toBeChecked();
-      await expect(dialog.getByRole('radio', { name: /^9\.2/ })).toHaveAccessibleName(/Test build/);
-      await expect(dialog.getByRole('radio', { name: /^9\.1/ })).toHaveAccessibleName(/Newest/);
+      await expect(dialog.getByRole('radio', { name: /^9\.2/ })).toHaveAccessibleName(/SDK 9\.2\.0\.0 · Test build/);
+      await expect(dialog.getByRole('radio', { name: /^9\.1/ })).toHaveAccessibleName(/ZEROSTACK v1\.0\.4 · Newest/);
+      await expect(dialog.getByRole('radio', { name: /^9\.0/ })).toHaveAccessibleName(/Coordinator firmware$/);
       await checkA11y(page, `/radios (firmware, ${level})`);
+    }
+  });
+
+  test('a broker that lets nobody in says so', async ({ page, request }) => {
+    const now = await (await request.get('/api/v2/settings/mqtt')).json();
+    let answer = { ...now, allow_anonymous: false, users: [] as string[] };
+    // answered here: a change restarts the broker
+    await page.route('**/api/v2/settings/mqtt', (route) => route.fulfill({ json: answer }));
+    await open(page, '/settings/mqtt');
+    const note = page.getByText('Nobody can connect', { exact: true });
+    await expect(note).toBeVisible();
+    await expect(page.getByText('turn on “Allow without a password”')).toBeVisible();
+    await checkA11y(page, '/settings/mqtt (nobody can connect)');
+    await page.getByRole('button', { name: 'Add account' }).first().click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    for (const open_ of [{ users: ['ha'] }, { allow_anonymous: true, users: [] }]) {
+      answer = { ...answer, ...open_ };
+      await open(page, '/settings/mqtt');
+      await expect(page.getByRole('switch', { name: /Allow without a password/ })).toBeVisible();
+      await expect(note).toHaveCount(0);
     }
   });
 

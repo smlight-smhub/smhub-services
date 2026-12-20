@@ -947,6 +947,8 @@
   "mqtt.anonymousDesc": "Jeder, der sich verbinden kann, darf veröffentlichen und abonnieren.",
   "mqtt.anonymousOn": "Kein Passwort nötig",
   "mqtt.anonymousOff": "Ein Broker-Konto ist nötig",
+  "mqtt.shutOut": "Niemand kann sich verbinden",
+  "mqtt.shutOutText": "Der Broker verlangt ein Passwort, hat aber keine Konten. Füge ein Konto hinzu oder schalte «{setting}» ein.",
   "mqtt.anonymousOffTitle": "Von allen Clients ein Passwort verlangen?",
   "mqtt.anonymousOffBody": "Apps auf dem Hub, die sich ohne Passwort verbinden, etwa Zigbee2MQTT in der Standardeinrichtung, funktionieren erst wieder, wenn Sie ihnen in ihren Einstellungen ein Broker-Konto zuweisen.",
   "mqtt.anonymousOffConfirm": "Passwort verlangen",

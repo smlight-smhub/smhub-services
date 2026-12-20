@@ -947,6 +947,8 @@
   "mqtt.anonymousDesc": "Alla som kan ansluta får publicera och prenumerera.",
   "mqtt.anonymousOn": "Inget lösenord behövs",
   "mqtt.anonymousOff": "Ett brokerkonto behövs",
+  "mqtt.shutOut": "Ingen kan ansluta",
+  "mqtt.shutOutText": "Brokern kräver ett lösenord men har inga konton. Lägg till ett konto eller slå på ”{setting}”.",
   "mqtt.anonymousOffTitle": "Vill du kräva lösenord av alla klienter?",
   "mqtt.anonymousOffBody": "Appar på hubben som ansluter utan lösenord, till exempel Zigbee2MQTT som det är installerat, slutar fungera tills du ger dem ett brokerkonto i deras inställningar.",
   "mqtt.anonymousOffConfirm": "Kräv lösenord",

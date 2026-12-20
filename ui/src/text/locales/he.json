@@ -966,6 +966,8 @@
   "mqtt.anonymousDesc": "כל מי שיכול להתחבר יוכל לפרסם הודעות ולהירשם לנושאים.",
   "mqtt.anonymousOn": "לא נדרשת סיסמה",
   "mqtt.anonymousOff": "נדרש חשבון ברוקר",
+  "mqtt.shutOut": "אף אחד לא יכול להתחבר",
+  "mqtt.shutOutText": "הברוקר דורש סיסמה, אבל אין בו חשבונות. הוסיפו חשבון או הפעילו את „{setting}”.",
   "mqtt.anonymousOffTitle": "לדרוש סיסמה מכל לקוח?",
   "mqtt.anonymousOffBody": "אפליקציות ברכזת שמתחברות בלי סיסמה, כמו Zigbee2MQTT בהתקנת ברירת המחדל, יפסיקו לעבוד עד שיוגדר להן חשבון ברוקר בהגדרות שלהן.",
   "mqtt.anonymousOffConfirm": "דרישת סיסמה",

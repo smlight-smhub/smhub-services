@@ -99,12 +99,51 @@ fn listener_value(c: &FlatConf, m: &Mqtt) -> String {
     if bare { m.port.to_string() } else { format!("{} 0.0.0.0", m.port) }
 }
 
+/// Whether 1.x left the broker so that nobody can connect to it: it asks for a password and has
+/// no accounts, though by its page only apps on the hub were meant to use it (1.x before 1.1.1
+/// wrote this on the first save of that page). Anything set up by hand is not 1.x's doing: a
+/// second listener, the old `port` lines, another interface, another way to sign in.
+fn shut_out(c: &FlatConf, page: &std::collections::BTreeMap<String, String>) -> bool {
+    let is = |k: &str, v: &str| c.get_active(k).iter().any(|x| x.trim().eq_ignore_ascii_case(v));
+    let by_hand = ["port", "bind_address", "bind_interface", "socket_domain", "plugin", "global_plugin", "auth_plugin", "psk_file", "psk_hint", "acl_file"]
+        .iter()
+        .any(|k| !c.get_active(k).is_empty())
+        || ["per_listener_settings", "require_certificate", "use_identity_as_username", "use_subject_as_username"].iter().any(|k| is(k, "true"));
+    let listeners = c.get_active("listener");
+    if by_hand || listeners.len() > 1 || read_mqtt(c).allow_anonymous {
+        return false;
+    }
+    let local = |bind: &str| bind.eq_ignore_ascii_case("localhost") || bind.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback());
+    let page_port = page.get("listener_port").map(|v| v.split_whitespace().collect::<Vec<_>>());
+    let page_says = page.get("allow_external").map(|v| v.trim().eq_ignore_ascii_case("true"));
+    if page_says == Some(true) || page_port.as_ref().is_some_and(|p| p.get(1).is_some_and(|b| !local(b))) {
+        return false;
+    }
+    match listeners.first().map(|l| l.split_whitespace().collect::<Vec<_>>()).as_deref() {
+        None => true,
+        Some([_, bind]) => local(bind),
+        // a bare port listens on every interface: 1.x's way to write "this hub only", which its page says
+        Some([_]) => page_says == Some(false) || page_port.is_some(),
+        _ => false,
+    }
+}
+
 /// Check the settings; returns the old-style page values for the database.
 fn check_mqtt(m: &Mqtt) -> Result<Vec<(String, String)>> {
     if m.port == 0 {
         return Err(Error::invalid("port", "use a port from 1 to 65535"));
     }
     let b = &m.bridge;
+    // each value is one line of the file: a line break would start a setting of its own
+    let one_line = |s: &str| !s.chars().any(char::is_control);
+    for (field, value) in [("bridge.connection", &b.connection), ("bridge.address", &b.address), ("bridge.username", &b.username), ("bridge.password", &b.password)] {
+        if !one_line(value) {
+            return Err(Error::invalid(field, "must be on one line"));
+        }
+    }
+    if !b.topics.iter().all(|t| one_line(t)) {
+        return Err(Error::invalid("bridge.topics", "must be on one line each"));
+    }
     if b.enabled {
         if b.connection.trim().is_empty() || b.connection.contains(char::is_whitespace) {
             return Err(Error::invalid("bridge.connection", "give the bridge a name without spaces"));
@@ -228,6 +267,33 @@ impl Sys {
         Ok(page)
     }
 
+    /// Open a broker nobody can use to the apps on the hub (see `shut_out`): it listens on the hub
+    /// only and needs no password. A broker that is stopped is not started. Returns the page
+    /// values when something changed.
+    pub async fn repair_mqtt(&self, page: &std::collections::BTreeMap<String, String>) -> Result<Option<Vec<(String, String)>>> {
+        let path = self.p(CONF);
+        let Some(old) = fsx::read_opt(&path)? else { return Ok(None) };
+        let mut c = FlatConf::parse(&old, &["#"]);
+        let more = |d: &String| std::fs::read_dir(self.p(d.trim())).is_ok_and(|r| r.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".conf")));
+        if !shut_out(&c, page) || c.get_active("include_dir").iter().any(more) {
+            return Ok(None);
+        }
+        let passwd = first(&c, "password_file").unwrap_or_else(|| PASSWD.to_owned());
+        // a file that cannot be read may hold accounts
+        let Ok(text) = fsx::read_opt(&self.p(passwd.trim())) else { return Ok(None) };
+        if text.unwrap_or_default().lines().any(|l| l.trim().split_once(':').is_some_and(|(u, _)| !u.trim().is_empty() && !u.starts_with('#'))) {
+            return Ok(None);
+        }
+        let m = Mqtt { allow_external: false, allow_anonymous: true, ..read_mqtt(&c) };
+        if self.services().await.get("mosquitto").is_some_and(|s| !matches!(s, crate::services::State::Stopped | crate::services::State::Inactive)) {
+            return self.set_mqtt(&m).await.map(Some);
+        }
+        let values = check_mqtt(&m)?;
+        edit_mqtt(&mut c, &m);
+        fsx::write_atomic(&path, c.render().as_bytes())?;
+        Ok(Some(values))
+    }
+
     /// Restart the broker and make sure it still runs a moment later (a broker that reads its
     /// file after OpenRC let it go stops on its own).
     async fn restart_broker(&self) -> Result<()> {
@@ -347,6 +413,67 @@ mod tests {
         assert!(m.allow_anonymous);
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    fn page(v: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        v.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    }
+
+    #[tokio::test]
+    async fn a_broker_nobody_can_use_serves_the_hubs_apps_again() -> Result<()> {
+        let local = page(&[("listener_port", "1883"), ("allow_external", "false"), ("allow_anonymous", "false")]);
+        const BY_1X: &str = "# mine\nlistener 1883\nallow_anonymous false\npassword_file /var/lib/mosquitto/passwd\n";
+        // the second: a listener without the rule also means "password needed"
+        for conf in [BY_1X, "listener 1883 127.0.0.1\n", "allow_anonymous false\n"] {
+            let (sys, root) = sys_with("shut-out", conf);
+            assert!(sys.repair_mqtt(&local).await?.is_some(), "{conf}");
+            assert_eq!(active(&root, "listener").as_deref(), Some("1883 127.0.0.1"), "{conf}");
+            assert_eq!(active(&root, "allow_anonymous").as_deref(), Some("true"), "{conf}");
+            assert!(sys.repair_mqtt(&local).await?.is_none(), "once is enough");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        // an account means somebody can connect
+        let (sys, root) = sys_with("shut-out-account", BY_1X);
+        sys.mqtt_add_user("ha", "secret")?;
+        assert!(sys.repair_mqtt(&local).await?.is_none());
+        assert_eq!(active(&root, "listener").as_deref(), Some("1883"));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_broker_set_up_otherwise_is_left_alone() {
+        let local = page(&[("listener_port", "1883"), ("allow_external", "false")]);
+        let out = |conf: &str, p: &std::collections::BTreeMap<String, String>| shut_out(&FlatConf::parse(conf, &["#"]), p);
+        assert!(out("listener 1883\n", &local));
+        // meant for other devices: their accounts are still to come
+        assert!(!out("listener 1883\n", &page(&[("listener_port", "1883 0.0.0.0")])));
+        assert!(!out("listener 1883\n", &page(&[("listener_port", "1883"), ("allow_external", "True")])));
+        assert!(!out("listener 1883 0.0.0.0\n", &local));
+        // 1.x never saved this page: the bare port is somebody's own
+        assert!(!out("listener 1883\n", &page(&[])));
+        for more in ["listener 9001", "per_listener_settings true", "bind_interface eth0", "port 1883", "acl_file /etc/acl", "require_certificate true", "plugin /usr/lib/x.so", "allow_anonymous true"] {
+            assert!(!out(&format!("listener 1883\n{more}\n"), &local), "{more}");
+        }
+        assert!(!out(STOCK, &local));
+    }
+
+    #[tokio::test]
+    async fn a_line_break_does_not_start_a_setting() {
+        let (sys, root) = sys_with("line-break", STOCK);
+        let ok = Bridge { enabled: true, connection: "cloud".into(), address: "example.org:1883".into(), topics: vec!["# both 0".into()], ..Bridge::default() };
+        let bad = [
+            Bridge { address: "example.org\nallow_anonymous true".into(), ..ok.clone() },
+            Bridge { username: "a\rb".into(), ..ok.clone() },
+            Bridge { password: "a\nb".into(), ..ok.clone() },
+            Bridge { topics: vec!["# both 0\nlistener 1".into()], ..ok.clone() },
+        ];
+        for bridge in bad {
+            assert!(sys.set_mqtt(&Mqtt { port: 1883, bridge, ..Mqtt::default() }).await.is_err());
+        }
+        assert_eq!(std::fs::read_to_string(root.join("etc/mosquitto/mosquitto.conf")).unwrap_or_default(), STOCK);
+        assert!(sys.set_mqtt(&Mqtt { port: 1883, bridge: ok, ..Mqtt::default() }).await.is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

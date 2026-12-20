@@ -947,6 +947,8 @@
   "mqtt.anonymousDesc": "Igaüks, kes saab ühenduda, võib sõnumeid avaldada ja tellida.",
   "mqtt.anonymousOn": "Parooli pole vaja",
   "mqtt.anonymousOff": "Vaja on vahendaja kontot",
+  "mqtt.shutOut": "Keegi ei saa ühendust",
+  "mqtt.shutOutText": "Vahendaja küsib parooli, kuid kontosid pole. Lisa konto või lülita sisse „{setting}“.",
   "mqtt.anonymousOffTitle": "Kas küsida igalt kliendilt parooli?",
   "mqtt.anonymousOffBody": "Keskuse rakendused, mis ühenduvad ilma paroolita (nt vaikimisi installitud Zigbee2MQTT), lakkavad töötamast, kuni annate neile nende seadetes vahendaja konto.",
   "mqtt.anonymousOffConfirm": "Küsi parooli",

@@ -966,6 +966,8 @@
   "mqtt.anonymousDesc": "Svatko tko se može povezati može objavljivati poruke i pretplaćivati se na njih.",
   "mqtt.anonymousOn": "Lozinka nije potrebna",
   "mqtt.anonymousOff": "Potreban je račun brokera",
+  "mqtt.shutOut": "Nitko se ne može povezati",
+  "mqtt.shutOutText": "Broker traži lozinku, ali nema računa. Dodajte račun ili uključite „{setting}”.",
   "mqtt.anonymousOffTitle": "Tražiti lozinku od svakog klijenta?",
   "mqtt.anonymousOffBody": "Aplikacije na čvorištu koje se povezuju bez lozinke, poput Zigbee2MQTT u zadanoj instalaciji, prestat će raditi dok im u njihovim postavkama ne dodijelite račun brokera.",
   "mqtt.anonymousOffConfirm": "Traži lozinku",

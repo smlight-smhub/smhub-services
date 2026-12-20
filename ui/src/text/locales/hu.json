@@ -947,6 +947,8 @@
   "mqtt.anonymousDesc": "Bárki, aki csatlakozni tud, közzétehet és feliratkozhat.",
   "mqtt.anonymousOn": "Nem kell jelszó",
   "mqtt.anonymousOff": "Brókerfiók szükséges",
+  "mqtt.shutOut": "Senki sem tud csatlakozni",
+  "mqtt.shutOutText": "A bróker jelszót kér, de nincs egyetlen fiókja sem. Adjon hozzá egy fiókot, vagy kapcsolja be ezt: „{setting}”.",
   "mqtt.anonymousOffTitle": "Minden klienstől jelszót kér?",
   "mqtt.anonymousOffBody": "A hubon futó, jelszó nélkül csatlakozó alkalmazások – például a Zigbee2MQTT a telepítéskori beállításokkal – nem működnek, amíg a beállításaikban meg nem ad nekik egy brókerfiókot.",
   "mqtt.anonymousOffConfirm": "Jelszó kérése",

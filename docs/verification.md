@@ -1,7 +1,7 @@
 # Verification
 
 How `smhub-services` and `smhub-ui` 2 (version 2.2.2, package version
-2.2.2-1~dev5) are checked, and what holds today: the checks,
+2.2.2-1~dev6) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -340,6 +340,28 @@ page still describes 2.0.3-1 where it names a version.
 | ... sign-in turned on in 2.0.4 with the factory account chosen | the account is active again and signs in |
 | ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
 
+
+### 2.2.2-1~dev6: the check before the development channel
+
+Every commit of 1.x since July 2026 was compared with 2.x; what was missing is in
+this version.
+
+| Check | Where | Result |
+|---|---|---|
+| Rust tests, lints, UI types, 30 languages | computer | 267 passed; no warnings |
+| Browser suite in Chromium, desktop and phone | a stand-in hub | 152 passed, 32 skipped; "live details are turned off and on" fails there, as a stand-in has no running programs |
+| The same in WebKit (Safari), desktop and iPhone | a stand-in hub | 152 passed, 32 skipped; the same one fails |
+| A broker as 1.x up to 1.1.0 left it (password wanted, no accounts), then the update | SMHUB Essential, OS 1.0.3.beta1 | before: every client refused; after: an app on the hub connects without a password, a computer on the network does not reach the broker; a second start changes nothing |
+| The same with Mosquitto 2 in a container, and "password wanted" chosen again later | computer | the same; the later choice stays |
+| A line break in a bridge address | the hub | refused, the file untouched |
+| Radio 2 (EFR32MG21) to Zigbee 9.1.2.0 and radio 1 (CC2652P) to ZEROSTACK 1.0.4, through the hub | the hub | both done, in 150 s and 35 s; each radio answers with the new version |
+| Zigbee2MQTT 2.14.2 with that radio and that broker | the hub | started, connected to both |
+| Update from 2.2.2-1~dev5 with the Apps page open, from a package feed; from 2.0.3-1 with `opkg install` | the hub | both fine; settings, 7 apps and the HTTPS entry as before |
+| `api_write_test.py`, `hardware_test.py`, `radio-flash.py --check` | the hub | 134 and 36 checks, 0 failed; ok |
+| Home, Apps, Updates, Radios, Peripherals, MQTT, SSH, ESPHome and System in a browser at both levels, and the live details | the hub | 38 passed |
+
+Not checked: Firefox, OS 1.0.2 (no such hub was on), a Zigbee network with
+devices on the new radio firmware, and Thread 3.1.2.0 for EFR32MG24.
 
 ### 2.2.2-1~dev5: the check before the development channel
 

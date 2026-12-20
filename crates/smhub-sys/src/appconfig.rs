@@ -113,6 +113,12 @@ fn comment_prefixes(params: Option<&Value>) -> Vec<String> {
     }
 }
 
+/// Whether a value fits a source: in a line file (`flat`, `single`) a line break would start a
+/// setting of its own.
+pub fn fits(provider: &str, v: &Value) -> bool {
+    !matches!(provider, "flat" | "single") || !flat_text(v).iter().any(|t| t.contains(['\n', '\r']))
+}
+
 impl Sys {
     /// Write values (setting name to value) into one source file.
     pub fn write_config(&self, src: &Source, settings: &[Setting], values: &[(String, Value)]) -> Result<()> {
@@ -122,6 +128,9 @@ impl Sys {
         let resolve = |k: &str| -> Option<String> {
             by_name.get(k).map(|p| (*p).to_owned()).or_else(|| by_path.contains_key(k).then(|| k.to_owned()))
         };
+        if let Some((k, _)) = values.iter().find(|(_, v)| !fits(&src.provider, v)) {
+            return Err(Error::invalid(k, "must be on one line"));
+        }
         match src.provider.as_str() {
             "yaml" | "json" => {
                 let mut tree = load_tree(&src.provider, &path)?;
@@ -155,14 +164,18 @@ impl Sys {
                         None => tracing::warn!("setting {k} not found in {}", src.name),
                     }
                 }
-                fsx::write_plain(&path, conf.render().as_bytes())
+                fsx::write_atomic(&path, conf.render().as_bytes())
             }
             "single" => {
                 let Some((_, v)) = values.iter().find(|(k, _)| resolve(k).is_some()) else { return Ok(()) };
                 let text = flat_text(v).join(" ");
+                let zone = src.path.ends_with("timezone");
+                if zone && !text.is_empty() && !self.settable(&text) {
+                    return Err(Error::invalid("timezone", "unknown time zone"));
+                }
                 let body = if text.is_empty() { String::new() } else { format!("{text}\n") };
                 fsx::write_plain(&path, body.as_bytes())?;
-                if src.path.ends_with("timezone") && !text.is_empty() {
+                if zone && !text.is_empty() {
                     self.link_localtime(&text)?;
                 }
                 Ok(())
@@ -254,6 +267,38 @@ mod tests {
         assert!(y.starts_with("# header\n"));
         assert!(y.contains("channel: 15"));
         Ok(())
+    }
+
+    #[test]
+    fn a_value_in_a_line_file_is_one_line() -> Result<()> {
+        let io = |e: std::io::Error| Error::internal(e.to_string());
+        let root = std::env::temp_dir().join(format!("smhub-appconfig-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etc")).map_err(io)?;
+        std::fs::create_dir_all(root.join("usr/share/zoneinfo/Europe")).map_err(io)?;
+        std::fs::write(root.join("usr/share/zoneinfo/Europe/Berlin"), "x").map_err(io)?;
+        std::fs::write(root.join("etc/app.conf"), "# mine\nname old\n").map_err(io)?;
+        let sys = Sys::new(&root, None);
+        let src = |provider: &str, path: &str| Source { name: "app".into(), provider: provider.into(), path: path.into(), params: None };
+        let sets = [Setting { name: "name".into(), path: "name".into() }];
+        let save = |s: &Source, v: Value| sys.write_config(s, &sets, &[("name".into(), v)]);
+        let flat = src("flat", "/etc/app.conf");
+        for bad in [Value::from("a\nallow_all true"), Value::from("a\rb"), serde_json::json!(["a", "b\nc"])] {
+            assert!(save(&flat, bad).is_err());
+        }
+        assert_eq!(std::fs::read_to_string(root.join("etc/app.conf")).map_err(io)?, "# mine\nname old\n");
+        save(&flat, Value::from("new"))?;
+        assert_eq!(std::fs::read_to_string(root.join("etc/app.conf")).map_err(io)?, "# mine\nname new\n");
+        // YAML and JSON quote a line break themselves
+        assert!(fits("yaml", &Value::from("a\nb")));
+        // a time zone the OS does not have is refused before anything is written
+        let zone = src("single", "/etc/timezone");
+        assert!(save(&zone, Value::from("../../etc/app.conf")).is_err());
+        assert!(save(&zone, Value::from("Europe/Nowhere")).is_err());
+        assert!(!root.join("etc/timezone").exists());
+        save(&zone, Value::from("Europe/Berlin"))?;
+        assert_eq!(std::fs::read_to_string(root.join("etc/timezone")).map_err(io)?, "Europe/Berlin\n");
+        std::fs::remove_dir_all(&root).map_err(io)
     }
 
     #[test]

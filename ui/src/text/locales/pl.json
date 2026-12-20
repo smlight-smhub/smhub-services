@@ -985,6 +985,8 @@
   "mqtt.anonymousDesc": "Każdy, kto może się połączyć, może publikować i subskrybować.",
   "mqtt.anonymousOn": "Hasło nie jest wymagane",
   "mqtt.anonymousOff": "Wymagane jest konto brokera",
+  "mqtt.shutOut": "Nikt nie może się połączyć",
+  "mqtt.shutOutText": "Broker wymaga hasła, ale nie ma żadnych kont. Dodaj konto lub włącz „{setting}”.",
   "mqtt.anonymousOffTitle": "Wymagać hasła od każdego klienta?",
   "mqtt.anonymousOffBody": "Aplikacje na hubie, które łączą się bez hasła (np. Zigbee2MQTT w domyślnej konfiguracji), przestaną działać, dopóki nie podasz im konta brokera w ich ustawieniach.",
   "mqtt.anonymousOffConfirm": "Wymagaj hasła",

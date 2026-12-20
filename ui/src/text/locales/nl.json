@@ -947,6 +947,8 @@
   "mqtt.anonymousDesc": "Iedereen die kan verbinden, mag publiceren en zich abonneren.",
   "mqtt.anonymousOn": "Geen wachtwoord nodig",
   "mqtt.anonymousOff": "Een broker-account is nodig",
+  "mqtt.shutOut": "Niemand kan verbinding maken",
+  "mqtt.shutOutText": "De broker vraagt om een wachtwoord, maar heeft geen accounts. Voeg een account toe of zet ‘{setting}’ aan.",
   "mqtt.anonymousOffTitle": "Elke client om een wachtwoord vragen?",
   "mqtt.anonymousOffBody": "Apps op de hub die zonder wachtwoord verbinden, zoals Zigbee2MQTT na installatie, werken niet meer totdat je ze in hun instellingen een broker-account geeft.",
   "mqtt.anonymousOffConfirm": "Om een wachtwoord vragen",

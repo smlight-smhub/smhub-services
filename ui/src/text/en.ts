@@ -931,6 +931,8 @@ const en = {
   'mqtt.anonymousDesc': 'Anyone who can connect may publish and subscribe.',
   'mqtt.anonymousOn': 'No password needed',
   'mqtt.anonymousOff': 'A broker account is needed',
+  'mqtt.shutOut': 'Nobody can connect',
+  'mqtt.shutOutText': 'The broker asks for a password and has no accounts. Add an account, or turn on “{setting}”.',
   'mqtt.anonymousOffTitle': 'Ask every client for a password?',
   'mqtt.anonymousOffBody': 'Apps on the hub that connect without a password, such as Zigbee2MQTT as installed, stop working until you give them a broker account in their settings.',
   'mqtt.anonymousOffConfirm': 'Ask for a password',

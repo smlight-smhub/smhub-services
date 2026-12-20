@@ -490,10 +490,15 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   bare; 1.1.1 itself writes `<port> 127.0.0.1` or `<port> 0.0.0.0`. The page
   values 1.x stores keep their form.
   Turning the password requirement on asks first, naming apps such as
-  Zigbee2MQTT. 2.x makes no automatic migration of `mosquitto.conf`; 1.1.1's
-  start-up migration leaves 2.x's files unchanged, except that it sets
-  `allow_anonymous true` when the broker listens on the hub only, a password is
-  required and the password file has no accounts.
+  Zigbee2MQTT. One state 1.x before 1.1.1 leaves behind is repaired, once per
+  hub at the first start: the broker asks for a password, has no accounts, and
+  by its page only apps on the hub were meant to use it, so nobody can connect.
+  It then listens on the hub only and needs no password, as 1.1.1 does it. A
+  broker with an account, a second listener, another interface or another way
+  to sign in is left alone, and one that is stopped is not started. 1.1.1's own
+  start-up migration leaves 2.x's files unchanged, except in that same state.
+  A value that is not on one line is refused: in a line file a line break would
+  start a setting of its own (the same holds for an app's settings).
   A save changes only what the page shows and leaves every other line as it
   is: the first `listener` line and the first `allow_anonymous` (further
   listener blocks, such as WebSockets or TLS, keep their lines and options),

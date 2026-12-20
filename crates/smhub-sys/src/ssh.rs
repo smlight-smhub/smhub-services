@@ -19,8 +19,8 @@ pub struct Key {
     pub comment: Option<String>,
     #[serde(skip)]
     pub line: String,
-    /// Whether the key keeps the way in open on its own: no options that could limit it
-    /// (`cert-authority`, `expiry-time`). Only these count for the lock-out rules.
+    /// Whether the key keeps the way in open on its own (`options_count`). Only these count for
+    /// the lock-out rules.
     #[serde(skip)]
     pub counts: bool,
 }
@@ -185,6 +185,42 @@ fn options_end(s: &str) -> Option<usize> {
     None
 }
 
+/// Options sshd knows, without a value and with one. With any other option, or one written wrongly,
+/// sshd does not take the key at all.
+const FLAGS: &[&str] = &["agent-forwarding", "port-forwarding", "pty", "user-rc", "x11-forwarding", "restrict", "no-touch-required", "verify-required"];
+const WITH_VALUE: &[&str] = &["command", "environment", "from", "permitlisten", "permitopen", "principals", "tunnel"];
+
+/// Whether a key with these options keeps the way in open on its own: all of them are known and
+/// well formed, and none can end the key's use (`cert-authority`, `expiry-time`).
+fn options_count(opts: &str) -> bool {
+    let mut items = vec![String::new()];
+    let (mut quoted, mut escaped) = (false, false);
+    for c in opts.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                items.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(i) = items.last_mut() {
+            i.push(c);
+        }
+    }
+    !quoted
+        && items.iter().all(|i| match i.split_once('=') {
+            Some((k, v)) => WITH_VALUE.contains(&k.to_ascii_lowercase().as_str()) && v.len() > 2 && v.starts_with('"') && v.ends_with('"'),
+            None => {
+                let k = i.to_ascii_lowercase();
+                let name = k.strip_prefix("no-").filter(|n| FLAGS[..5].contains(n)).unwrap_or(&k);
+                FLAGS.contains(&name)
+            }
+        })
+}
+
 /// Parse one `authorized_keys` line. `options` allows options before the key type (as a file may
 /// hold them); a key someone adds has none. Certificates and malformed keys are not keys.
 pub fn parse_key_line(line: &str, options: bool) -> Option<Key> {
@@ -211,10 +247,7 @@ pub fn parse_key_line(line: &str, options: bool) -> Option<Key> {
         return None;
     }
     let fp = base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&blob));
-    let counts = opts.is_none_or(|o| {
-        let o = o.to_ascii_lowercase();
-        !o.contains("cert-authority") && !o.contains("expiry-time")
-    });
+    let counts = opts.is_none_or(options_count);
     let comment = Some(comment.trim_end_matches(is_sep).to_owned()).filter(|c| !c.is_empty());
     Some(Key { fingerprint: format!("SHA256:{fp}"), kind: kind.to_owned(), comment, line: l.to_owned(), counts })
 }
@@ -247,10 +280,28 @@ fn global(lines: &[&str], keyword: &str) -> Option<String> {
     lines.iter().filter_map(|l| directive(l)).take_while(|(kw, _)| kw != "match").find(|(kw, _)| *kw == k).map(|(_, v)| v)
 }
 
+/// The patterns of an `Include` line, quotes off.
+fn include_patterns(line: &str) -> Vec<String> {
+    let t = line.trim_matches(|c| is_sep(c) || c == '\r');
+    let rest = t.get("include".len()..).unwrap_or("").trim_start_matches(|c| is_sep(c) || c == '=');
+    rest.split(is_sep).map(|p| p.trim_matches('"').to_owned()).filter(|p| !p.is_empty()).collect()
+}
+
+/// Whether a file name fits a pattern with `*` and `?`.
+fn fits_pattern(pattern: &[u8], name: &[u8]) -> bool {
+    match (pattern.split_first(), name.split_first()) {
+        (None, None) => true,
+        (Some((b'*', p)), _) => (0..=name.len()).any(|i| fits_pattern(p, &name[i..])),
+        (Some((b'?', p)), Some((_, n))) => fits_pattern(p, n),
+        (Some((a, p)), Some((b, n))) => a == b && fits_pattern(p, n),
+        _ => false,
+    }
+}
+
 /// Set a global directive in `lines`. An existing global line is changed in place (keyword,
 /// spacing and indentation kept); else a commented-out `#Keyword` line in the global part is
 /// turned on; else a new line goes before the first `Include` or `Match`, or at the end.
-/// A value sshd has by default adds no line.
+/// A value sshd has by default adds no line, unless an included file may say otherwise.
 fn set_directive(lines: &mut Vec<String>, keyword: &str, value: &str) {
     let k = keyword.to_ascii_lowercase();
     let parsed: Vec<Option<(String, String)>> = lines.iter().map(|l| directive(l)).collect();
@@ -261,7 +312,7 @@ fn set_directive(lines: &mut Vec<String>, keyword: &str, value: &str) {
     let found = parsed[..match_at].iter().position(|d| d.as_ref().is_some_and(|(kw, _)| *kw == k));
     // without a line sshd uses its default: yes for the two sign-in ways, prohibit-password
     // (key only) for root
-    if found.is_none() && value == if k == "permitrootlogin" { "prohibit-password" } else { "yes" } {
+    if found.is_none() && include_at.is_none() && value == if k == "permitrootlogin" { "prohibit-password" } else { "yes" } {
         return;
     }
     if let Some(i) = found {
@@ -307,7 +358,10 @@ pub fn edit_sshd_config(text: &str, password: Option<bool>, root: Option<RootLog
     }
     if let Some(r) = root {
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        if RootLogin::from_sshd(global(&refs, "PermitRootLogin").as_deref()) != r {
+        let now = global(&refs, "PermitRootLogin");
+        // without a line of its own, an included file may say otherwise
+        let open = now.is_none() && refs.iter().filter_map(|l| directive(l)).take_while(|(k, _)| k != "match").any(|(k, _)| k == "include");
+        if open || RootLogin::from_sshd(now.as_deref()) != r {
             set_directive(&mut lines, "PermitRootLogin", r.sshd_value());
         }
     }
@@ -343,7 +397,37 @@ impl Sys {
     }
 
     pub fn ssh_access(&self) -> SshAccess {
-        read_sshd_access(&fsx::read_opt(&self.p(SSHD_CONFIG)).ok().flatten().unwrap_or_default())
+        let text = fsx::read_opt(&self.p(SSHD_CONFIG)).ok().flatten().unwrap_or_default();
+        read_sshd_access(&self.with_includes(&text, 0))
+    }
+
+    /// The global part of `text` with the files its `Include` lines name in their place, as sshd
+    /// reads it: in the order of their names, relative to `/etc/ssh`.
+    fn with_includes(&self, text: &str, depth: u8) -> String {
+        let mut out = String::new();
+        for line in text.split('\n') {
+            match directive(line).map(|(k, _)| k).as_deref() {
+                Some("match") => break,
+                Some("include") if depth < 4 => {
+                    for p in include_patterns(line) {
+                        let p = if p.starts_with('/') { p } else { format!("/etc/ssh/{p}") };
+                        let (dir, name) = p.rsplit_once('/').unwrap_or(("", &p));
+                        let mut files: Vec<_> = std::fs::read_dir(self.p(if dir.is_empty() { "/" } else { dir }))
+                            .map(|r| r.flatten().filter(|e| fits_pattern(name.as_bytes(), e.file_name().as_encoded_bytes())).map(|e| e.path()).collect())
+                            .unwrap_or_default();
+                        files.sort();
+                        for f in files {
+                            out.push_str(&self.with_includes(&fsx::read_opt(&f).ok().flatten().unwrap_or_default(), depth + 1));
+                        }
+                    }
+                }
+                _ => {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        }
+        out
     }
 
     /// Set the directives that were given and restart sshd; returns whether the file changed.
@@ -530,6 +614,52 @@ mod tests {
         assert!(parse_key_line(&format!("cert-authority {ED}"), true).is_some_and(|k| !k.counts));
         assert!(parse_key_line(&format!("expiry-time=\"20260101\" {ED}"), true).is_some_and(|k| !k.counts));
         assert!(parse_key_line(&format!("command=\"unterminated {ED}"), true).is_none());
+        // sshd does not take a key with an option it does not know, or one written wrongly
+        for (o, counts) in [
+            ("restrict,pty", true),
+            ("no-pty,No-X11-Forwarding", true),
+            ("from=\"a,b\",command=\"say \\\"hi\\\", now\"", true),
+            ("no-touch-required", true),
+            ("nonsense", false),
+            ("no-restrict", false),
+            ("from=10.0.0.1", false),
+            ("from=\"\"", false),
+            ("from", false),
+            ("pty=\"x\"", false),
+            ("pty,", false),
+        ] {
+            assert_eq!(parse_key_line(&format!("{o} {ED}"), true).map(|k| k.counts), Some(counts), "{o}");
+        }
+    }
+
+    #[test]
+    fn included_files_are_read_as_sshd_reads_them() {
+        let root = std::env::temp_dir().join(format!("smhub-ssh-include-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("etc/ssh/sshd_config.d");
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let put = |p: &str, t: &str| std::fs::write(root.join("etc/ssh").join(p), t).unwrap_or_default();
+        let main = "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\nPasswordAuthentication yes\n";
+        put("sshd_config", main);
+        let sys = Sys::new(&root, None);
+        assert!(sys.ssh_access().password_auth);
+        // the first one wins, by name; what is after a Match is not global; other names are not read
+        put("sshd_config.d/10-a.conf", "PasswordAuthentication no\nMatch User x\nPubkeyAuthentication no\n");
+        put("sshd_config.d/20-b.conf", "PasswordAuthentication yes\nPermitRootLogin no\n");
+        put("sshd_config.d/00-c.txt", "PubkeyAuthentication no\n");
+        let a = sys.ssh_access();
+        assert!(!a.password_auth && a.root_login == RootLogin::Off && a.pubkey_auth);
+        // a change goes before the Include, also when it is sshd's default
+        let on = edit_sshd_config(main, Some(true), Some(RootLogin::KeyOnly), None);
+        assert_eq!(on, "PasswordAuthentication yes\nPermitRootLogin prohibit-password\nInclude /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\nPasswordAuthentication yes\n");
+        put("sshd_config", &on);
+        let a = sys.ssh_access();
+        assert!(a.password_auth && a.root_login == RootLogin::KeyOnly);
+        // a file that includes itself ends
+        put("loop", "Include loop\nPasswordAuthentication no\n");
+        put("sshd_config", "Include loop\n");
+        assert!(!sys.ssh_access().password_auth);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

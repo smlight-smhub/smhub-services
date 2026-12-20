@@ -1,5 +1,5 @@
 Package: smhub-services
-Version: 2.2.2-1~dev5
+Version: 2.2.2-1~dev6
 Architecture: riscv64
 Maintainer: smlight-smhub
 Description: Core backend services that power your SMHUB device, handling system configuration, network management, and device health

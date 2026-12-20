@@ -966,6 +966,8 @@
   "mqtt.anonymousDesc": "Cualquiera que pueda conectarse podrá publicar y suscribirse.",
   "mqtt.anonymousOn": "No se necesita contraseña",
   "mqtt.anonymousOff": "Se necesita una cuenta del bróker",
+  "mqtt.shutOut": "Nadie puede conectarse",
+  "mqtt.shutOutText": "El bróker pide una contraseña, pero no tiene cuentas. Añade una cuenta o activa «{setting}».",
   "mqtt.anonymousOffTitle": "¿Pedir contraseña a todos los clientes?",
   "mqtt.anonymousOffBody": "Las aplicaciones del hub que se conectan sin contraseña, como Zigbee2MQTT tal como viene instalado, dejarán de funcionar hasta que les asignes una cuenta del bróker en su configuración.",
   "mqtt.anonymousOffConfirm": "Pedir contraseña",

@@ -966,6 +966,8 @@
   "mqtt.anonymousDesc": "Quem conseguir ligar-se pode publicar e subscrever.",
   "mqtt.anonymousOn": "Não é necessária palavra-passe",
   "mqtt.anonymousOff": "É necessária uma conta do broker",
+  "mqtt.shutOut": "Ninguém consegue ligar-se",
+  "mqtt.shutOutText": "O broker pede uma palavra-passe, mas não tem contas. Adicione uma conta ou ative «{setting}».",
   "mqtt.anonymousOffTitle": "Pedir palavra-passe a todos os clientes?",
   "mqtt.anonymousOffBody": "As apps do hub que se ligam sem palavra-passe, como o Zigbee2MQTT tal como vem instalado, deixam de funcionar até lhes dar uma conta do broker nas respetivas definições.",
   "mqtt.anonymousOffConfirm": "Pedir palavra-passe",

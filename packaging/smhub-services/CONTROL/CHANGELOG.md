@@ -1,4 +1,4 @@
-## v2.2.2-1~dev5
+## v2.2.2-1~dev6
 _released on 20261220, development channel_
 
 Everything since 2.0.3, in one version.
@@ -7,6 +7,9 @@ Everything since 2.0.3, in one version.
 * Community apps: a hub is offered the newest release that fits its model, board, features and versions, and says why when none does. An app that was withdrawn because it does harm is stopped
 * Radios: the list of Zigbee and Thread firmware is complete. The hub reads the current list of the update server, where new versions appear first
 * Radios: support for [ZEROSTACK](https://smlight.tech/software/zerostack), the Zigbee coordinator firmware by SMLIGHT, is added for the radios with a Texas Instruments chip
+* MQTT: 1.x up to 1.1.0 could leave the broker asking for a password without having any account, so nobody could connect. It serves the hub's own apps again. This is checked once, at the first start
+* Zigbee2MQTT and other apps: a settings file that is a link to another place stays a link, and a line break in a value cannot add a setting
+* SSH: settings in files named by `Include` are read too, and a key with options that sshd does not accept no longer counts as a way in
 * Zigbee2MQTT and other apps: saving an app's settings keeps the owner of its settings file. In 2.0.3 a save could leave Zigbee2MQTT's file unreadable for it, so it did not start again; such a file is repaired when the service starts
 * After an update the hub could treat its apps as not installed, and an app's secure (https) page could stop working, until the next restart. Fixed. Installing this version also puts a hub right that is in this state
 * Live app and network details: the rate of each network connection, and memory and CPU by app, read only while this setting is on; it is off at first

@@ -306,6 +306,9 @@ async fn run(args: Args) -> Result<(), String> {
         if let Err(e) = smhub_api::apps::repair_config_owners(&h).await {
             tracing::warn!("owners of the apps' settings files: {e}");
         }
+        if let Err(e) = smhub_api::apps::repair_broker(&h).await {
+            tracing::warn!("MQTT broker: {e}");
+        }
         let packages = smhub_api::watchers::start_apps(&h).await;
         smhub_api::routes::esphome_sync(&h).await;
         smhub_api::watchers::start(&h, packages);

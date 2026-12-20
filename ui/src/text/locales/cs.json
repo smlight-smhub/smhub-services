@@ -985,6 +985,8 @@
   "mqtt.anonymousDesc": "Kdokoli, kdo se může připojit, smí publikovat a odebírat.",
   "mqtt.anonymousOn": "Heslo není potřeba",
   "mqtt.anonymousOff": "Je potřeba účet brokeru",
+  "mqtt.shutOut": "Nikdo se nemůže připojit",
+  "mqtt.shutOutText": "Broker vyžaduje heslo, ale nemá žádné účty. Přidejte účet, nebo zapněte „{setting}“.",
   "mqtt.anonymousOffTitle": "Vyžadovat heslo od každého klienta?",
   "mqtt.anonymousOffBody": "Aplikace na hubu, které se připojují bez hesla, například Zigbee2MQTT ve výchozí instalaci, přestanou fungovat, dokud jim v jejich nastavení nezadáte účet brokeru.",
   "mqtt.anonymousOffConfirm": "Vyžadovat heslo",

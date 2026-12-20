@@ -23,7 +23,8 @@ pub fn read_trim(path: &Path) -> Option<String> {
 
 /// Replace a file atomically: write a temporary file next to it, flush it, rename it over the
 /// old one. Keeps the old file's mode and owner when there was one: the daemon runs as root, and an
-/// app that runs as another user must still be able to read and write its own file.
+/// app that runs as another user must still be able to read and write its own file. A link stays a
+/// link, and the file it names is replaced (see `link_target`).
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     write_atomic_inner(path, data, None)
 }
@@ -34,8 +35,23 @@ pub fn write_atomic_private(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     write_atomic_inner(path, data, Some(mode))
 }
 
+/// The file a link names, for somebody who keeps an app's settings in another place. Followed only
+/// when root made the link or the file belongs to whoever made it: the daemon runs as root, and an
+/// app must not lead it to a file that is not the app's. Any other link is replaced by the file.
+fn link_target(path: &Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let link = std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_symlink())?;
+    let file = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+    if link.uid() != 0 && link.uid() != file.uid() {
+        return None;
+    }
+    std::fs::canonicalize(path).ok()
+}
+
 fn write_atomic_inner(path: &Path, data: &[u8], create_mode: Option<u32>) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let target = link_target(path);
+    let path = target.as_deref().unwrap_or(path);
     let dir = path.parent().ok_or_else(|| Error::internal(format!("no folder for {}", path.display())))?;
     std::fs::create_dir_all(dir).map_err(|e| Error::internal(format!("create {}: {e}", dir.display())))?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -123,6 +139,36 @@ mod tests {
         assert_eq!((after.uid(), after.gid(), after.mode() & 0o777), (before.uid(), before.gid(), 0o640));
         // nothing else is left in the folder
         assert_eq!(std::fs::read_dir(&dir)?.count(), 1);
+        std::fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn a_link_stays_a_link_unless_it_leads_to_somebody_elses_file() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("smhub-fsx-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("elsewhere"))?;
+        let real = dir.join("elsewhere/app.yaml");
+        let link = dir.join("app.yaml");
+        std::fs::write(&real, "a")?;
+        std::os::unix::fs::symlink("elsewhere/app.yaml", &link)?;
+        assert!(write_atomic(&link, b"b").is_ok());
+        assert!(std::fs::symlink_metadata(&link)?.file_type().is_symlink());
+        assert_eq!(std::fs::read(&real)?, b"b");
+        // an app's own link to its own file is followed, one to another user's file is not
+        if std::os::unix::fs::lchown(&link, Some(1000), Some(1000)).is_ok() {
+            std::os::unix::fs::chown(&real, Some(1000), Some(1000))?;
+            assert!(write_atomic(&link, b"c").is_ok());
+            assert_eq!(std::fs::read(&real)?, b"c");
+            std::os::unix::fs::chown(&real, Some(0), Some(0))?;
+            assert!(write_atomic(&link, b"d").is_ok());
+            assert_eq!(std::fs::read(&real)?, b"c");
+            assert!(std::fs::symlink_metadata(&link)?.is_file());
+        }
+        // a link to nothing is replaced
+        let dead = dir.join("dead.yaml");
+        std::os::unix::fs::symlink("gone/app.yaml", &dead)?;
+        assert!(write_atomic(&dead, b"e").is_ok());
+        assert_eq!(std::fs::read(&dead)?, b"e");
         std::fs::remove_dir_all(&dir)
     }
 }

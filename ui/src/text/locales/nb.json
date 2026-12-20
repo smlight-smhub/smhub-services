@@ -947,6 +947,8 @@
   "mqtt.anonymousDesc": "Alle som kan koble til, kan publisere og abonnere.",
   "mqtt.anonymousOn": "Passord trengs ikke",
   "mqtt.anonymousOff": "En brokerkonto trengs",
+  "mqtt.shutOut": "Ingen kan koble til",
+  "mqtt.shutOutText": "Brokeren krever passord, men har ingen kontoer. Legg til en konto, eller slå på «{setting}».",
   "mqtt.anonymousOffTitle": "Vil du kreve passord av alle klienter?",
   "mqtt.anonymousOffBody": "Apper på huben som kobler til uten passord, for eksempel Zigbee2MQTT slik den er installert, slutter å fungere til du gir dem en brokerkonto i innstillingene deres.",
   "mqtt.anonymousOffConfirm": "Krev passord",

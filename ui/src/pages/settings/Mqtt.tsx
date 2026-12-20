@@ -10,7 +10,7 @@ import { advanced } from '../../state/prefs';
 import { save, useDraft, useFieldErrors } from '../../state/save';
 import { Button, IconButton, LinkButton } from '../../kit/Button';
 import { Dialog } from '../../kit/Dialog';
-import { EmptyState, ErrorState, Loading } from '../../kit/Feedback';
+import { Banner, EmptyState, ErrorState, Loading } from '../../kit/Feedback';
 import { FieldGrid, ListField, NumberField, Switch, TextField } from '../../kit/Field';
 import { Actions, Page, Rows, Section } from '../../kit/Page';
 import { ServiceStatus } from '../../kit/Status';
@@ -123,6 +123,19 @@ export default function Mqtt() {
         <Loading lines={6} />
       ) : (
         <>
+          {!data.allow_anonymous && !data.users.length && (
+            <Banner
+              tone="warn"
+              title={t('mqtt.shutOut')}
+              action={
+                <Button size="sm" icon={UserPlus} onClick={() => setUser('new')}>
+                  {t('mqtt.addUser')}
+                </Button>
+              }
+            >
+              {t('mqtt.shutOutText', { setting: t('mqtt.anonymous') })}
+            </Banner>
+          )}
           <Section title={t('mqtt.access')} icon={Workflow}>
             <Rows>
               <Switch label={t('mqtt.external')} description={t('mqtt.externalDesc')} checked={data.allow_external} onChange={(v) => toggle('allow_external', v, v ? t('mqtt.externalOn') : t('mqtt.externalOff'))} error={errors.value.allow_external} />
