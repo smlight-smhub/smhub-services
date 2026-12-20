@@ -1,7 +1,7 @@
 # Verification
 
 How `smhub-services` and `smhub-ui` 2 (version 2.2.2, package version
-2.2.2-1~dev4) are checked, and what holds today: the checks,
+2.2.2-1~dev5) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -340,6 +340,19 @@ page still describes 2.0.3-1 where it names a version.
 | ... sign-in turned on in 2.0.4 with the factory account chosen | the account is active again and signs in |
 | ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
 
+
+### 2.2.2-1~dev5: the check before the development channel
+
+Only the UI changed since ~dev4: two lists are complete at both levels.
+
+| Check | Where | Result |
+|---|---|---|
+| UI types | computer | no errors |
+| Update from 2.2.2-1~dev4 with `opkg install`, no `--force` | SMHUB Essential, OS 1.0.3.beta1 | fine; 9 apps and 3 HTTPS entries as before |
+| The Apps page lists every package the hub knows, installed and available; the firmware of a radio with a test build in it | the same, phone and desktop | the same at both levels; the newest release is chosen at first; no accessibility finding |
+| Home, Apps, Radios, Updates and System in a browser at both levels, and the live details | the same | 10 passed, and the live details on phone and desktop |
+
+Not run again: the Rust tests, as no Rust code changed, and the browser tests of the other pages.
 
 ### 2.2.2-1~dev4: the check before the development channel
 

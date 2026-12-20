@@ -71,6 +71,7 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
   const [beforePath, afterPath] = t('radio.zwaveRegion', { app: appTitle(ZWAVE_APP), path: '\n' }).split('\n');
   const ieeeError = ieee && !IEEE.test(ieee) ? t('radio.ieeeInvalid') : undefined;
   const chosen = list?.find((f) => f.version === version);
+  const newest = list?.find((f) => !f.dev);
   const running = op?.state === 'running';
   const was = radio.firmware?.mode;
   /** The app that holds the radio cannot use the chosen firmware: the hub leaves it stopped. */
@@ -174,9 +175,7 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
               variant="cards"
               value={version}
               onValue={setVersion}
-              options={list
-                .filter((f) => advanced.value || !f.dev || f.version === version)
-                .map((f, i) => ({ value: f.version, label: f.version, hint: f.dev ? t('radio.devBuild') : i === 0 ? t('radio.newest') : undefined }))}
+              options={list.map((f) => ({ value: f.version, label: f.version, hint: f.dev ? t('radio.devBuild') : f === newest ? t('radio.newest') : undefined }))}
             />
           )}
           {chosen?.notes && (
@@ -187,7 +186,7 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
               </div>
             </details>
           )}
-          {zigbee && advanced.value && (
+          {zigbee && (
             <TextField label={t('radio.ieee')} hint={t('radio.ieeeHint')} mono value={ieee} onValue={setIeee} maxLength={16} error={ieeeError} placeholder="00124B0012345678" />
           )}
           {kindChange && was && mode && radio.in_use_by ? (

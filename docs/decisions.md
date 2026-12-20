@@ -978,6 +978,9 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   - **Advanced:** adds every setting, logs, the terminal, the file manager,
     technical detail on each page, and a command palette to jump anywhere.
   - Both levels use the same pages; advanced reveals more of them.
+  - **The same at both levels:** the list of apps, with the hub's own packages,
+    and the firmware a radio can get, with test builds. What is there is not a
+    detail: a list that leaves something out looks wrong.
 - **Why:** both audiences are served without two UIs to maintain.
 
 ### D36. Every text is translatable

@@ -12,7 +12,6 @@ import { descriptionOf } from '../../text/package';
 import { appWebUrl } from '../../state/apps';
 import { confirm } from '../../state/confirm';
 import { latestOperation, startOperation } from '../../state/operations';
-import { advanced } from '../../state/prefs';
 import { clearSelfUpdate, noteSelfUpdate, updatesSelf } from '../../state/selfupdate';
 import { live, useLive } from '../../state/store';
 import { hubTime, useNow } from '../../state/system';
@@ -110,7 +109,6 @@ export function AppTile({ a, onInstall, extra }: { a: AppSummary; onInstall?: ()
 export default function Store() {
   const data = useLive('apps');
   const updates = live('updates').value;
-  const adv = advanced.value;
   const now = useNow('minute');
   const [q, setQ] = useState('');
   const [tab, setTab] = useState<Section | null>(null);
@@ -121,14 +119,12 @@ export default function Store() {
     const g: Record<Exclude<Section, 'community'>, AppSummary[]> = { installed: [], available: [] };
     const needle = q.trim().toLocaleLowerCase();
     for (const a of data?.apps ?? []) {
-      if (a.section === 'advanced' && !adv && !a.installed) continue;
-      if (a.system && !adv && !a.update_available) continue;
       if (needle && !`${a.name} ${a.description ?? ''} ${descriptionOf(a) ?? ''}`.toLocaleLowerCase().includes(needle)) continue;
       g[a.installed ? 'installed' : 'available'].push(a);
     }
     for (const k of ['installed', 'available'] as const) g[k].sort((x, y) => compare(x.name, y.name));
     return g;
-  }, [data, q, adv]);
+  }, [data, q]);
 
   const current: Section = tab ?? (data && !data.apps.some((a) => a.installed && !a.system) ? 'available' : 'installed');
   const list = current === 'community' ? [] : groups[current];

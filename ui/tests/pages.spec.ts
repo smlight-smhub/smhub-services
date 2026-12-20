@@ -394,6 +394,38 @@ test.describe('shell', () => {
     await expect(flash.getByRole('button', { name: 'Write firmware' })).toBeDisabled();
   });
 
+  test('the apps and the firmware of a radio are the same at both levels', async ({ page, request }) => {
+    const { apps } = await getJson<Apps>(request, '/apps');
+    const { radios } = await (await request.get('/api/v2/radios')).json();
+    const at = radios.findIndex((r: { protocols: string[] }) => !r.protocols.includes('zwave'));
+    // answered here: what the server offers changes
+    await page.route('**/api/v2/radios/*/firmware*', (route) =>
+      route.fulfill({ json: [{ version: '9.2', notes: null, dev: true }, { version: '9.1', notes: null, dev: false }, { version: '9.0', notes: null, dev: false }] }),
+    );
+    for (const level of ['simple', 'advanced'] as const) {
+      await setPrefs(request, { level });
+      await open(page, '/apps');
+      for (const [tab, installed] of [['Installed', true], ['Available', false]] as const) {
+        await page.getByRole('tab', { name: new RegExp(`^${tab}`) }).click();
+        const want = apps.filter((a) => a.installed === installed).map((a) => `/apps/${a.name}`);
+        await expect(page.getByRole('tabpanel').locator('a[href^="/apps/"]')).toHaveCount(want.length);
+        const shown = await page.getByRole('tabpanel').locator('a[href^="/apps/"]').evaluateAll((all) => all.map((a) => a.getAttribute('href')));
+        expect([...shown].sort(), `${tab}, ${level}`).toEqual(want.sort());
+      }
+      if (at < 0) continue;
+      await open(page, '/radios');
+      await page.getByRole('button', { name: 'Change firmware' }).nth(at).click();
+      const dialog = page.getByRole('dialog', { name: `Firmware for ${radios[at].chip}` });
+      const versions = dialog.getByRole('group', { name: 'Firmware', exact: true }).getByRole('radio');
+      await expect(versions, level).toHaveCount(3);
+      // a test build is there, but a release is what is chosen at first
+      await expect(dialog.getByRole('radio', { name: /^9\.1/ })).toBeChecked();
+      await expect(dialog.getByRole('radio', { name: /^9\.2/ })).toHaveAccessibleName(/Test build/);
+      await expect(dialog.getByRole('radio', { name: /^9\.1/ })).toHaveAccessibleName(/Newest/);
+      await checkA11y(page, `/radios (firmware, ${level})`);
+    }
+  });
+
   test('a Z-Wave module without firmware updates says where its region is set', async ({ page, request }) => {
     const { radios } = await (await request.get('/api/v2/radios')).json();
     const at = radios.findIndex((r: { protocols: string[] }) => r.protocols.includes('zwave'));

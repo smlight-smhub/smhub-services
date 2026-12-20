@@ -1,4 +1,4 @@
-## v2.2.2-1~dev4
+## v2.2.2-1~dev5
 _released on 20261220, development channel_
 
 Everything since 2.0.3, in one version.
@@ -6,6 +6,7 @@ Everything since 2.0.3, in one version.
 * Apps → Community shows the apps of the public list https://github.com/smlight-smhub/smhub-community-apps, with search, categories, authors, and sorting by downloads, stars or date. They are made by other people and installed at your own risk: the page says so, asks before each install, and points out an app that runs as root
 * Apps: an app can bring its description and the names of its settings in your language
 * Radios: the list of Zigbee and Thread firmware is complete, and support for [ZEROSTACK](https://smlight.tech/software/zerostack), the Zigbee coordinator firmware by SMLIGHT, is added
+* Apps and Radios show everything in Simple mode too: the hub's own packages, such as smhub-services and smhub-ui, and every firmware a radio can get, with test builds
 * Settings → ESPHome: the two Bluetooth choices were the wrong way round. "Bluetooth proxy" is now the one that Home Assistant can use; if you chose it before, choose it again
 * Install as an app: SMHUB on a phone's home screen or in a PC's app list, with its own name and icon
 * Live app and network details: a switch on Home and in Settings → General shows the network rates with small charts, and memory and CPU by app; it is off at first, and says what it costs before it turns them on
