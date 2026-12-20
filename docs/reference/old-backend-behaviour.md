@@ -943,7 +943,7 @@ Model = lowercased EEPROM model (fallback `essential` with hw `0.96` when there 
 ### 6.2 Firmware list
 
 `GET /radio/{idx}/firmware_list?type=<int>` -> `get_radio_firmware_version(channel="dev", mode="zigbee", zb_type=type, device=<device>)` (`BE/api/routes/radio.py:252-291`, `SC/firmware.py:38-108`):
-- Request: `GET https://updates.smlight.tech/services/api/slzb-06x-ota.php?type=ZB&format=slzb&device=<id>` with `User-Agent: system-config`, timeout 10 s (`SC/http_client.py:46-50`). Device ids: MG21 65, CCP1 66, MG24 67, MG26 68, CCP7 69, CCP10 70, ZG23 71, MG301 72 (`SC/firmware.py:13-22`).
+- Request: `GET https://updates.smlight.tech/services/api/slzb-06x-ota.php?type=ZB&format=slzb&device=<id>` with `User-Agent: system-config`, timeout 10 s (`SC/http_client.py:46-50`). Device ids: MG21 65, CCP1 66, MG24 67, MG26 68, CCP7 69, CCP10 70, ZG23 71, MG301 72 (`SC/firmware.py:13-22`). 1.1.1 (system-config 0.5.2) adds `idx=0`, which the server answers from its current list, `ZB06x_SLZB_v2.json`; up to 1.1.0 the answer comes from the old list.
 - Response: JSON array of objects. Per item: `prod` (default true), `dev` (default `not prod`), version from `ver` or `rev` or `version` (items without one are skipped), `type` (items whose int type differs from the requested `type` are skipped), link from `link` or `url`, `notes`.
 - Because channel is always `dev`, dev items are included; their `notes` get the prefix `[dev] ` (or become `[dev]`) unless already prefixed (`BE/api/routes/radio.py:278-287`).
 - Result items `{ver, link, dev, prod, notes, type, mode:"zigbee"}`; cached per `"<idx>_<type>"` in memory. Empty list -> 500.

@@ -1,7 +1,7 @@
 # Verification
 
 How `smhub-services` and `smhub-ui` 2 (version 2.2.2, package version
-2.2.2-1~dev3) are checked, and what holds today: the checks,
+2.2.2-1~dev4) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -340,6 +340,21 @@ page still describes 2.0.3-1 where it names a version.
 | ... sign-in turned on in 2.0.4 with the factory account chosen | the account is active again and signs in |
 | ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
 
+
+### 2.2.2-1~dev4: the check before the development channel
+
+Only the address of the radio firmware list changed since ~dev3.
+
+| Check | Where | Result |
+|---|---|---|
+| Rust tests, lints | computer | 261 passed; no warnings |
+| Update from 2.2.2-1~dev3 with `opkg install`, no `--force` | SMHUB Essential, OS 1.0.3.beta1 | fine; 9 apps and 3 HTTPS entries as before |
+| The firmware offered for each radio, compared with the server's current list | the same | exactly that list for CC2652P (8 coordinator versions, with ZEROSTACK 1.0.1 to 1.0.4) and EFR32MG21 |
+| Home, Apps, Updates, Radios and System in a browser at both levels, and the live details | the same | 11 passed |
+| `radio-flash.py --check` | the same | ok |
+| Every file the lists name for CC2652P, CC2652P7, CC2674P10, EFR32MG21 and EFR32MG24 | computer | all download |
+
+Not checked: a flash of the newly offered files.
 
 ### 2.2.2-1~dev3: the check before the development channel
 

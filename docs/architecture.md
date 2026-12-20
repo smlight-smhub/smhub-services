@@ -332,7 +332,7 @@ A panic inside a handler ends that request only (D44).
 | Files, logs, metrics | the file manager's folders; files under `/var/log`, followed with inotify; `/proc` and `statvfs` |
 | Web terminal | a login shell for the device user (`setsid -c su -l smlight`) on a pseudo-terminal |
 | Internet requests | the system `curl` (D19) |
-| Radio firmware | the Python flash helper (D6) |
+| Radio firmware | the update server's current list (`ZB06x_SLZB_v2.json`, asked for with `idx=0`), then the Python flash helper (D6) |
 
 Every path is resolved under a root directory given at start (`--root`). On
 the hub it is `/`. On a development PC it is a throwaway directory, and

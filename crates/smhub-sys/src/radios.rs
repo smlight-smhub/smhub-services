@@ -16,7 +16,10 @@ use tokio::process::{Child, Command};
 
 use crate::Sys;
 
-const OTA: &str = "https://updates.smlight.tech/services/api/slzb-06x-ota.php?type=ZB&format=slzb&device=";
+/// `idx=0` asks for the server's current list (`ZB06x_SLZB_v2.json`), in the form of the old one.
+/// Without it the server answers from the old list, which gets no new releases. A hub's radios have
+/// a device number each, so every one of them is the first radio of its device.
+const OTA: &str = "https://updates.smlight.tech/services/api/slzb-06x-ota.php?type=ZB&format=slzb&idx=0&device=";
 pub const HELPER: &str = "/opt/smhub-services/flasher/radio-flash.py";
 pub const HELPER_LIB: &str = "/opt/smhub-services/flasher/lib";
 
@@ -614,6 +617,20 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!(l[1].version, "7.4");
         assert!(l[1].dev);
+    }
+
+    #[test]
+    fn firmware_list_of_the_server() {
+        assert!(OTA.contains("&idx=0&") && OTA.ends_with("&device="));
+        // as the server answers for device 67 and 70, shortened
+        let t = r#"[{"type":"0","baud":115200,"prod":false,"rev":"20261208","notes":"SDK 9.1.2.0","link":"https://x/ncp_9.1.2.0.gbl"},
+            {"type":"2","baud":460800,"prod":false,"hwFlow":true,"rev":"3.1.2.0","notes":"Thread SDK 3.1.2.0","link":"https://x/rcp_3.1.2.0.gbl"},
+            {"type":"0","baud":115200,"prod":true,"rev":"20261219","semver":"1.0.4","notes":"","link":"https://x/zerostack.hex","zs":true}]"#;
+        let l = parse_firmware(t, 0);
+        assert_eq!(l.iter().map(|f| (f.version.as_str(), f.dev)).collect::<Vec<_>>(), [("20261208", true), ("20261219", false)]);
+        assert_eq!(l[1].link, "https://x/zerostack.hex");
+        assert_eq!(parse_firmware(t, 2).first().map(|f| f.version.as_str()), Some("3.1.2.0"));
+        assert!(parse_firmware("[]", 5).is_empty());
     }
 
     #[test]
