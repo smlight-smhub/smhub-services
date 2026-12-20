@@ -6,6 +6,7 @@ pub mod appconfig;
 pub mod audio;
 pub mod backups;
 pub mod cmd;
+pub mod community;
 pub mod esphome;
 pub mod files;
 pub mod flatconf;

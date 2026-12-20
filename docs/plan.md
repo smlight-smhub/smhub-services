@@ -5,7 +5,7 @@ hubs on the stable channel get them, and what comes after.
 
 ## Where 2.0 stands
 
-- `smhub-services` and `smhub-ui` 2.2.2 (package version 2.2.2-1~dev1) do
+- `smhub-services` and `smhub-ui` 2.2.2 (package version 2.2.2-1~dev3) do
   everything a user can do in 1.x, plus the hub's own hardware: buzzer, light
   ring and LEDs, infrared remote and buttons. What is checked, and how, is in
   [verification.md](verification.md).

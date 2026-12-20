@@ -1,13 +1,16 @@
-## v2.2.2-1~dev1
-_released on 20261219, development channel_
+## v2.2.2-1~dev3
+_released on 20261220, development channel_
 
 Everything since 2.0.3, in one version.
 
+* Apps → Community shows the apps of the public list https://github.com/smlight-smhub/smhub-community-apps, with search, categories, authors, and sorting by downloads, stars or date. They are made by other people and installed at your own risk: the page says so, asks before each install, and points out an app that runs as root
+* Apps: an app can bring its description and the names of its settings in your language
 * Settings → ESPHome: the two Bluetooth choices were the wrong way round. "Bluetooth proxy" is now the one that Home Assistant can use; if you chose it before, choose it again
 * Install as an app: SMHUB on a phone's home screen or in a PC's app list, with its own name and icon
 * Live app and network details: a switch on Home and in Settings → General shows the network rates with small charts, and memory and CPU by app; it is off at first, and says what it costs before it turns them on
 * Home: the temperature of the processor on hubs whose OS measures it; while live details are on also its chart with the limits the OS has for it
 * Home: when the hub started again after a power cut or by itself, a short note says when. It goes away after a click
+* The notice that anyone on your network can change this hub does not come back, in any browser, once it was closed
 * Peripherals → Audio on SMHUB Essential and Premium, on hubs whose OS has the sound card: volume, mute and a test sound, and where each hub event sounds
 * Network → Wi-Fi: a Hotspot section on hubs whose OS can run one: the hub's own Wi-Fi network for opening the hub without a router
 * Network: the pages show the totals and the duplex mode of each connection
@@ -17,6 +20,7 @@ Everything since 2.0.3, in one version.
 * App settings: example values, length limits and the package's own error texts; fields that do not apply are hidden
 * Updates: "Restart to finish the update" until the hub restarts; a restart during an update, a radio flash or a restore asks first
 * Radios: a Restart button brings back a radio that an app cannot reach; choosing firmware of another kind warns that the app stops working; the page says when no firmware has been published yet
+* Radios: for a Z-Wave module without firmware updates the page says so, and where its region is set
 * Backups: before a restore the page lists the folders that stay untouched, and for the factory backup its date and its apps
 * Settings: three choices for root sign-in over SSH, a reason when the last key cannot be removed, an ESPHome key can be pasted or typed, disabled accounts are marked, Reset modem asks first
 * Settings → System: the restarts of the last 30 days (advanced level) and the fitted add-on modules (4G, Z-Wave, PoE). No "Power off" any more, because the hub cannot switch its own power off; to turn it off, unplug it

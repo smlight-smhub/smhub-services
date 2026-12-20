@@ -11,6 +11,7 @@ import { confirmRequest } from '../state/confirm';
 import { removeRestartNotice, restartNotices, type RestartNotice } from '../state/notices';
 import { operations, operationStep, operationTitle } from '../state/operations';
 import { power, restartHub } from '../state/power';
+import { prefs, savePrefs } from '../state/prefs';
 import { errorText } from '../state/save';
 import { session } from '../state/session';
 import { connection } from '../state/store';
@@ -23,8 +24,6 @@ import { Banner, ProgressBar } from '../kit/Feedback';
 import { Ring } from '../kit/Live';
 import { cx } from '../kit/cx';
 import s from './Overlays.module.css';
-
-const OPEN_NOTICE_KEY = 'smhub.openNoticeDismissed';
 
 async function restartOne(n: RestartNotice) {
   if (n.kind === 'hub') {
@@ -87,7 +86,6 @@ export function Notices({ loc }: { loc: string }) {
   const c = connection.value;
   const p = power.value;
   const [lost, setLost] = useState(false);
-  const [openDismissed, setOpenDismissed] = useState(() => sessionStorage.getItem(OPEN_NOTICE_KEY) === '1');
   useEffect(() => {
     if (c === 'open') {
       setLost(false);
@@ -97,7 +95,8 @@ export function Notices({ loc }: { loc: string }) {
     const id = setTimeout(() => setLost(true), 2500);
     return () => clearTimeout(id);
   }, [c]);
-  const open = session.value?.mode === 'open' && !openDismissed && loc !== '/settings/accounts';
+  // closed once, it stays away in every browser: the hub keeps that. Not before the hub's answer, or it would flash
+  const open = session.value?.mode === 'open' && prefs.value?.open_notice_closed === false && loc !== '/settings/accounts';
   const showConn = p === 'restarting' || lost;
   if (!showConn && !restartNotices.value.length && !open) return null;
   return (
@@ -122,10 +121,7 @@ export function Notices({ loc }: { loc: string }) {
                 icon={X}
                 size="sm"
                 label={t('common.dismiss')}
-                onClick={() => {
-                  sessionStorage.setItem(OPEN_NOTICE_KEY, '1');
-                  setOpenDismissed(true);
-                }}
+                onClick={() => void savePrefs({ open_notice_closed: true })}
               />
             </>
           }

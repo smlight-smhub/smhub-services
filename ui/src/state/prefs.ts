@@ -51,6 +51,7 @@ export function fallbackPrefs(): Preferences {
     text_size: local.text_size ?? 'normal',
     density: local.density ?? 'comfortable',
     tone: local.tone ?? 'green',
+    open_notice_closed: local.open_notice_closed ?? false,
   };
 }
 

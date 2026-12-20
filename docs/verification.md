@@ -1,7 +1,7 @@
 # Verification
 
 How `smhub-services` and `smhub-ui` 2 (version 2.2.2, package version
-2.2.2-1~dev1) are checked, and what holds today: the checks,
+2.2.2-1~dev3) are checked, and what holds today: the checks,
 their results on the development hub, what 2.0 covers of 1.x and what it does
 not, known issues, what is not verified, and the state of the translations.
 
@@ -341,6 +341,30 @@ page still describes 2.0.3-1 where it names a version.
 | ... sign-in turned off in 2.0.4, then back to 1.1.1 | the factory account is active again with its own password; 1.1.1's own sign-in on the open hub answers 200 |
 
 
+### 2.2.2-1~dev3: the check before the development channel
+
+~dev2 was not published; its changes are in ~dev3, and the two last rows were
+checked with its packages.
+
+| Check | Where | Result |
+|---|---|---|
+| Rust tests, lints, types, 30 languages | computer | 260 passed; no warnings |
+| Browser suite | stand-ins | phone 75 and desktop 75 passed, 15 and 15 skipped; "live details are turned off and on" fails there, as a stand-in has no running programs |
+| Update from 2.2.2-1~dev1 with the Apps page open, from a package feed, no `--force`; from 2.0.3-1 with `opkg install` | hub, OS 1.0.2 | both fine; settings, 8 apps and 2 HTTPS entries as before |
+| `api_write_test.py`, `hardware_test.py` | hub, OS 1.0.2 | 129 and 33 checks, 0 failed |
+| Home, Apps, Updates, Peripherals, ESPHome and System in a browser at both levels, the live details, the Community tab, an app's own translations | hub, OS 1.0.2 | 27 passed, 2 skipped, none failed |
+| Update from 2.2.1-2 in the same way, then Home, desktop and phone; the list of community apps | hub, OS 1.0.3.beta1 | fine; a line for each temperature limit; the list is there |
+| A community app from its author's release: install, settings, update, removal; the tab without internet and in German | SMHUB Premium, OS 1.0.2, a test build of the same code | all fine |
+| The Community tab with 1,000 made-up apps | the same | 132 kB to the browser, 1.1 s, 2 MB more memory in the daemon |
+| A community app written in Node.js | Nano MR4, OS 1.0.3.beta1, the same test build | runs as its own user, 45 MB; nothing left after its removal |
+| `radio-flash.py --check`, which loads every library a flash needs | both hubs | ok |
+| The notice about an open hub, closed in one browser | stand-in | gone there and in a second browser |
+| Both radios of a Nano MR4 0.97 after a flash of radio 1 | Nano MR4, OS 1.0.3.beta1 | both answer; another flash or restart is refused meanwhile |
+
+Not checked on a hub: a flash of an EFR32 radio on an Essential or a Premium with
+OS 1.0.3.beta1, a Z-Wave module that changes its region, the 4G page during a
+mobile connection, and a withdrawn community app.
+
 ### 2.2.2-1~dev1: the check before the development channel
 
 | Check | Where | Result |
@@ -357,7 +381,7 @@ page still describes 2.0.3-1 where it names a version.
 
 Not checked: a click on the note on a hub (its request is), Nano hubs. Known: on
 OS 1.0.3.beta1 an EFR32 radio cannot be flashed, as the flasher's libraries lack a
-file that OS 1.0.2 brought; the next version adds it.
+file that OS 1.0.2 brought; 2.2.2-1~dev3 has it.
 
 ### Home: the temperature's limits, and the note about a restart
 

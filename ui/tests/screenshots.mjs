@@ -53,12 +53,10 @@ const api = await browser.newContext();
 const prefs = await (await api.request.get(`${hub}/api/v2/preferences`)).json();
 try {
   for (const s of SHOTS) {
-    await api.request.patch(`${hub}/api/v2/preferences`, { data: { level: 'advanced', language: 'en', theme: s.theme, text_size: 'normal', density: 'comfortable', tone: 'green' } });
+    await api.request.patch(`${hub}/api/v2/preferences`, { data: { level: 'advanced', language: 'en', theme: s.theme, text_size: 'normal', density: 'comfortable', tone: 'green', open_notice_closed: true } });
     const ctx = await browser.newContext(
       s.phone ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 860 } },
     );
-    // the "anyone on your network can change this hub" notice, as if the reader had closed it
-    await ctx.addInitScript(() => sessionStorage.setItem('smhub.openNoticeDismissed', '1'));
     const page = await ctx.newPage();
     await page.goto(hub + s.path);
     await page.locator('h1').first().waitFor({ timeout: 15000 });
@@ -71,6 +69,6 @@ try {
     await ctx.close();
   }
 } finally {
-  await api.request.patch(`${hub}/api/v2/preferences`, { data: { level: prefs.level, language: prefs.language, theme: prefs.theme, text_size: prefs.text_size, density: prefs.density, tone: prefs.tone } });
+  await api.request.patch(`${hub}/api/v2/preferences`, { data: { level: prefs.level, language: prefs.language, theme: prefs.theme, text_size: prefs.text_size, density: prefs.density, tone: prefs.tone, open_notice_closed: prefs.open_notice_closed } });
   await browser.close();
 }

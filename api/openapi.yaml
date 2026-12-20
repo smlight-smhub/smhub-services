@@ -408,10 +408,47 @@ paths:
               schema: { $ref: "#/components/schemas/Apps" }
         default: { $ref: "#/components/responses/Error" }
 
+  /community-apps:
+    get:
+      tags: [apps]
+      summary: Every app of the community list, read from GitHub
+      description: >-
+        The list is read when this is asked for, and kept for ten minutes. Without internet the answer is 503.
+        GET /apps has only the community apps that are installed.
+      parameters:
+        - { name: lang, in: query, schema: { type: string }, description: "The language of the descriptions, for example de; English where there is none" }
+      responses:
+        "200":
+          description: Apps
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [apps]
+                properties:
+                  apps:
+                    type: array
+                    items: { $ref: "#/components/schemas/AppSummary" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /community-apps/icons/{file}:
+    get:
+      tags: [apps]
+      summary: The icon of an app of the community list
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The icon
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
+
   /apps/refresh:
     post:
       tags: [apps]
-      summary: Download the package lists again (opkg update)
+      summary: Download the package lists again (opkg update), and ask GitHub about the installed community apps
       responses:
         "202": { $ref: "#/components/responses/Operation" }
         default: { $ref: "#/components/responses/Error" }
@@ -2200,7 +2237,7 @@ components:
 
     Preferences:
       type: object
-      required: [language, region, theme, units, temperature, clock, timezone, level, dashboard, currency, text_size, density, tone]
+      required: [language, region, theme, units, temperature, clock, timezone, level, dashboard, currency, text_size, density, tone, open_notice_closed]
       properties:
         language: { type: string, description: "UI language, e.g. en, uk" }
         region: { type: string, description: "BCP 47 locale for formats, e.g. en-US, uk-UA" }
@@ -2218,6 +2255,7 @@ components:
         text_size: { type: string, enum: [small, normal, large], description: "Size of all text; normal until chosen" }
         density: { type: string, enum: [comfortable, compact], description: "Spacing of the layout; comfortable until chosen" }
         tone: { type: string, enum: [green, teal, blue, violet, pink], description: "Color of buttons, links and highlights; status colors do not change. green (SMLIGHT) until chosen" }
+        open_notice_closed: { type: boolean, description: "The notice that anyone on the network can change this hub was closed; it is not shown again, in any browser" }
 
     PreferencesPatch:
       type: object
@@ -2237,6 +2275,7 @@ components:
         text_size: { type: string, enum: [small, normal, large] }
         density: { type: string, enum: [comfortable, compact] }
         tone: { type: string, enum: [green, teal, blue, violet, pink] }
+        open_notice_closed: { type: boolean }
 
     Metrics:
       type: object
@@ -2415,6 +2454,42 @@ components:
         required_os: { type: [string, "null"] }
         compatible: { type: boolean, description: "The running OS meets required_os, compared as opkg does; true when the OS does not say its version. Installing or upgrading one that is not answers 409" }
         system: { type: boolean, description: Part of the hub itself; cannot be removed from the UI }
+        community: { $ref: "#/components/schemas/CommunityInfo" }
+        descriptions: { type: object, additionalProperties: { type: string }, description: The description in other languages by language code }
+
+    CommunityInfo:
+      type: object
+      description: Only for apps of the community list, in GET /community-apps and GET /apps/{name}
+      required: [author, license, repository, category, stars, forks, downloads, updated, needs, icon]
+      properties:
+        author: { type: string }
+        license: { type: string }
+        repository: { type: string, description: "https://github.com/<account>/<repository>" }
+        category: { type: [string, "null"], description: "radio, automation, energy, network, media or tools; a later list may have others" }
+        stars: { type: integer }
+        forks: { type: integer }
+        downloads: { type: integer, description: Downloads of the app's packages on GitHub }
+        updated: { type: [string, "null"], description: When its newest release was made }
+        runs_as: { type: [string, "null"], description: "The user its service runs as, for example smlight or root; null without a service or when it is not known" }
+        icon: { type: [string, "null"], description: URL of its icon in the list }
+        needs:
+          type: array
+          description: What this hub lacks for the app; then compatible is false and an install answers 409
+          items:
+            type: object
+            required: [kind, value]
+            properties:
+              kind: { type: string, description: "os, hub, board: at least this version; os_newest, hub_newest, board_newest: at most; model: one of these; not_model; feature; other" }
+              value: { type: string }
+        withdrawn:
+          description: The app was taken off the list for a reason that its users must know. A harmful one was stopped.
+          oneOf:
+            - type: object
+              required: [reason, harmful]
+              properties:
+                reason: { type: string }
+                harmful: { type: boolean }
+            - { type: "null" }
 
     AppWeb:
       type: object
@@ -2438,6 +2513,10 @@ components:
               type: array
               description: The settings form, from the package's schema.json, in order
               items: { $ref: "#/components/schemas/FormField" }
+            translations:
+              type: object
+              description: "The form's texts in other languages by language code, from the package: config.<key> may have label, data_description, placeholder, pattern_message and options (value to name)"
+              additionalProperties: { type: object, additionalProperties: true }
             data_dirs: { type: array, items: { type: string } }
             watchdog: { type: [boolean, "null"], description: "null: the app has no watchdog" }
             can_reset: { type: boolean, description: "The package asks for a reset (system.config_reset in its schema) and is not part of the hub" }

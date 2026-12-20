@@ -1,6 +1,7 @@
 //! The SIMCom A76xx 4G add-on (reference §12): presence by GPIO and USB, a few AT queries on
 //! its command port, and power and reset by GPIO sequences the way the OS's `modem-power` does.
-//! Queries run only when asked; there is no polling loop.
+//! Queries run only when asked; there is no polling loop. While ModemManager runs a mobile data
+//! call, the command port carries that call, so ModemManager is asked instead.
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -48,6 +49,41 @@ fn parse_status(lines: &[String]) -> ModemStatus {
         }
     }
     s
+}
+
+/// The modem's state as ModemManager tells it (`mmcli -J`), when a data call of it runs on the modem
+/// that has `port`; `None` in every other case, and then the port is free for a question.
+fn parse_manager(json: &str, port: &str) -> Option<ModemStatus> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let (g, net) = (&v["modem"]["generic"], &v["modem"]["3gpp"]);
+    let text = |v: &serde_json::Value| v.as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "--").map(str::to_owned);
+    if !matches!(g["state"].as_str()?, "connecting" | "connected" | "disconnecting") {
+        return None;
+    }
+    let name = port.trim_start_matches("/dev/");
+    if !g["ports"].as_array()?.iter().filter_map(|p| p.as_str()?.split_whitespace().next()).any(|p| p == name) {
+        return None;
+    }
+    let percent = text(&g["signal-quality"]["value"]).and_then(|p| p.parse::<u8>().ok()).map(|p| p.min(100));
+    Some(ModemStatus {
+        registered: Some(match net["registration-state"].as_str().unwrap_or_default() {
+            "home" => 1,
+            "denied" => 3,
+            "roaming" => 5,
+            _ => 2,
+        }),
+        operator: text(&net["operator-name"]),
+        technology: g["access-technologies"].as_array().and_then(|a| a.iter().rev().find_map(text)).map(|t| t.rsplit(", ").next().unwrap_or(&t).to_owned()).map(|t| match t.as_str() {
+            "lte" => "LTE".to_owned(),
+            "gsm" | "gsm-compact" | "gprs" | "edge" => "2G".to_owned(),
+            "umts" | "hsdpa" | "hsupa" | "hspa" | "hspa-plus" => "3G".to_owned(),
+            _ => t,
+        }),
+        // ModemManager makes its percentage from the same 0 to 31 of AT+CSQ
+        signal_dbm: percent.map(|p| -113 + 2 * ((i32::from(p) * 31 + 50) / 100)),
+        signal_percent: percent,
+        imei: text(&net["imei"]),
+    })
 }
 
 fn at_session(port: &str, commands: &[&str]) -> std::io::Result<Vec<String>> {
@@ -121,6 +157,11 @@ impl Sys {
     /// Ask the modem for its state.
     pub async fn modem_status(&self) -> Result<ModemStatus> {
         let port = self.modem_port().ok_or_else(|| Error::Unavailable("the modem is not connected over USB".into()))?;
+        if let Ok(o) = self.exec("mmcli", &["-m", "any", "-J"], Duration::from_secs(5)).await {
+            if let Some(s) = o.ok().then(|| parse_manager(&o.stdout, &port)).flatten() {
+                return Ok(s);
+            }
+        }
         let lines = tokio::task::spawn_blocking(move || at_session(&port, &["ATE0", "AT+CSQ", "AT+CEREG?", "AT+COPS?", "AT+CGSN"]))
             .await
             .map_err(|e| Error::internal(e.to_string()))?
@@ -165,5 +206,53 @@ mod tests {
         assert_eq!(s.operator.as_deref(), Some("Salt"));
         assert_eq!(s.technology.as_deref(), Some("LTE"));
         assert!(s.imei.is_some());
+    }
+
+/// The form is mmcli 1.24.2's on a real A7672G (shortened); the values of the call are made up.
+    const CALL: &str = r#"{"modem":{"3gpp":{"5gnr":{"registration-settings":{"drx-cycle":"--","mico-mode":"--"}},"enabled-locks":[],"imei":"867584031234567","operator-code":"22801","operator-name":"Swisscom","packet-service-state":"attached","pco":"--","registration-state":"home"},"dbus-path":"/org/freedesktop/ModemManager1/Modem/0","generic":{"access-technologies":["lte"],"bearers":["/org/freedesktop/ModemManager1/Bearer/0"],"current-capabilities":["gsm-umts, lte"],"drivers":["rndis_host","option"],"manufacturer":"SIMCOM INCORPORATED","model":"A7672G-LABE","plugin":"simtech","ports":["eth1 (net)","ttyUSB0 (ignored)","ttyUSB1 (at)","ttyUSB2 (at)"],"power-state":"on","primary-port":"ttyUSB1","signal-quality":{"recent":"yes","value":"64"},"state":"connected","state-failed-reason":"--"}}}"#;
+
+    #[test]
+    fn manager_answers_during_a_call() {
+        let s = parse_manager(CALL, "/dev/ttyUSB2").unwrap_or_default();
+        assert_eq!((s.registered, s.operator.as_deref(), s.technology.as_deref()), (Some(1), Some("Swisscom"), Some("LTE")));
+        assert_eq!((s.signal_percent, s.signal_dbm), (Some(64), Some(-73)));
+        assert!(s.imei.is_some());
+    }
+
+    #[test]
+    fn manager_is_not_used_otherwise() {
+        for state in ["registered", "disabled", "failed", "searching"] {
+            assert!(parse_manager(&CALL.replace("\"connected\"", &format!("\"{state}\"")), "/dev/ttyUSB2").is_none(), "{state}");
+        }
+        assert!(parse_manager(CALL, "/dev/ttyUSB5").is_none(), "another modem");
+        assert!(parse_manager("error: couldn't find modem", "/dev/ttyUSB2").is_none());
+        let unknown = CALL.replace("\"Swisscom\"", "\"--\"").replace("\"64\"", "\"--\"");
+        let s = parse_manager(&unknown, "/dev/ttyUSB2").unwrap_or_default();
+        assert!(s.operator.is_none() && s.signal_dbm.is_none() && s.registered == Some(1));
+        let two = parse_manager(&CALL.replace("[\"lte\"]", "[\"umts, hsdpa\"]"), "/dev/ttyUSB2").unwrap_or_default();
+        assert_eq!(two.technology.as_deref(), Some("3G"));
+    }
+
+    /// While a data call runs the port is not opened: here it does not even exist.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_port_is_left_alone_during_a_call() {
+        let root = std::env::temp_dir().join(format!("smhub-modem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let usb = root.join("sys/devices/usb1/1-1");
+        let tty = usb.join("1-1:1.5/ttyUSB2");
+        for d in [&tty, &root.join("sys/bus/usb-serial/devices"), &root.join("dev"), &root.join("bin")] {
+            std::fs::create_dir_all(d).unwrap_or_default();
+        }
+        std::fs::write(usb.join("idVendor"), "1e0e\n").unwrap_or_default();
+        std::fs::write(usb.join("idProduct"), "9011\n").unwrap_or_default();
+        std::fs::write(root.join("dev/ttyUSB2"), "").unwrap_or_default();
+        std::os::unix::fs::symlink(&tty, root.join("sys/bus/usb-serial/devices/ttyUSB2")).unwrap_or_default();
+        let bin = root.join("bin");
+        crate::testing::script(&bin.join("mmcli"), &format!("#!/bin/sh\necho '{CALL}'\n")).unwrap_or_default();
+        let sys = Sys::new(&root, Some(&bin));
+        assert_eq!(sys.modem_port().as_deref(), Some("/dev/ttyUSB2"));
+        assert_eq!(sys.modem_status().await.map(|s| s.operator).ok().flatten().as_deref(), Some("Swisscom"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

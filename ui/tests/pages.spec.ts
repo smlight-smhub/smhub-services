@@ -247,6 +247,31 @@ test.describe('shell', () => {
     else await expect(row).toHaveCount(0);
   });
 
+  test('the notice about an open hub stays away in every browser once it was closed', async ({ page, request, browser, baseURL }) => {
+    test.skip((await (await request.get('/api/v2/session')).json()).mode !== 'open', 'this hub asks for a password');
+    const { open_notice_closed: before } = await (await request.get('/api/v2/preferences')).json();
+    const other = await browser.newContext({ baseURL });
+    try {
+      await request.patch('/api/v2/preferences', { data: { open_notice_closed: false } });
+      await open(page, '/');
+      const notice = page.getByText('Anyone on your network can change this hub');
+      await expect(notice).toBeVisible();
+      const saved = page.waitForResponse((r) => r.url().endsWith('/api/v2/preferences') && r.request().method() === 'PATCH');
+      await page.locator('div', { has: notice }).getByRole('button', { name: 'Dismiss' }).last().click();
+      await expect(notice).toHaveCount(0);
+      expect((await saved).ok()).toBe(true);
+      const second = await other.newPage();
+      await open(second, '/');
+      // the sidebar still says it, and the page has the hub's answers by then
+      await expect(second.getByText('Hub is open').first()).toBeAttached();
+      await expect(second.getByRole('heading', { name: 'Performance' })).toBeVisible();
+      await expect(second.getByText('Anyone on your network can change this hub')).toHaveCount(0);
+    } finally {
+      await request.patch('/api/v2/preferences', { data: { open_notice_closed: before } });
+      await other.close();
+    }
+  });
+
   test('the note about a restart nobody asked for is news, and goes with a click', async ({ page }) => {
     // the hub's own answers, with such a restart an hour ago; nothing is written to the hub
     let seen = false;
@@ -347,7 +372,7 @@ test.describe('shell', () => {
         json: { id: 'test', kind: 'radio_reset', target: String(radio.index), state: 'succeeded', started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T00:00:01Z' },
       });
     });
-    // no firmware for any choice, as for the Z-Wave chip today
+    // no firmware for any choice
     await page.route('**/api/v2/radios/*/firmware*', (route) => route.fulfill({ json: [] }));
     await open(page, '/radios');
     const button = page.getByRole('button', { name: 'Restart', exact: true }).first();
@@ -367,6 +392,23 @@ test.describe('shell', () => {
     const flash = page.getByRole('dialog', { name: `Firmware for ${radio.chip}` });
     await expect(flash).toContainText('No firmware has been published for this choice yet');
     await expect(flash.getByRole('button', { name: 'Write firmware' })).toBeDisabled();
+  });
+
+  test('a Z-Wave module without firmware updates says where its region is set', async ({ page, request }) => {
+    const { radios } = await (await request.get('/api/v2/radios')).json();
+    const at = radios.findIndex((r: { protocols: string[] }) => r.protocols.includes('zwave'));
+    test.skip(at < 0, 'this hub has no Z-Wave module');
+    await page.route('**/api/v2/radios/*/firmware*', (route) => route.fulfill({ json: [] }));
+    await open(page, '/radios');
+    await page.getByRole('button', { name: 'Change firmware' }).nth(at).click();
+    const dialog = page.getByRole('dialog', { name: `Firmware for ${radios[at].chip}` });
+    await expect(dialog).toContainText('No firmware updates available');
+    await expect(dialog).toContainText('Settings → Z-Wave → Default Radio configuration → RF Region');
+    await expect(dialog.getByRole('link', { name: 'Z-Wave JS UI' })).toHaveAttribute('href', /\/apps\/zwavejsui$/);
+    // nothing to choose and nothing to write
+    await expect(dialog.getByRole('radio')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Write firmware' })).toHaveCount(0);
+    await checkA11y(page, '/radios (Z-Wave, no updates)');
   });
 
   test('live details are turned off and on for the whole hub', async ({ page, request }) => {
@@ -420,6 +462,100 @@ test.describe('shell', () => {
       await expect(page.locator('html')).toHaveAttribute('lang', 'uk');
       await checkA11y(page, `${p} (uk)`);
     }
+  });
+
+  test('community apps: loaded with their tab, found, sorted, and asked about before an install', async ({ page, request }) => {
+    await setPrefs(request, { language: 'en' });
+    // answered here: the real list is on GitHub, and an install changes the hub
+    const app = (name: string, more: object, community: object) => ({
+      name, description: `About ${name}`, section: 'community', installed: false, installed_version: null, latest_version: '1.0.0-1', update_available: false, state: null,
+      is_service: false, service: null, autostart: false, sidebar: true, web: null, icon: null, homepage: `https://github.com/someone/${name}`, size: 1000, required_os: '1.0.0',
+      compatible: true, system: false, ...more,
+      community: { author: 'someone', license: 'MIT', repository: `https://github.com/someone/${name}`, category: 'tools', stars: 0, forks: 0, downloads: 0, updated: '2026-12-01T00:00:00Z', needs: [], icon: null, ...community },
+    });
+    const apps = [
+      app('test-alpha', {}, { downloads: 5, stars: 9, runs_as: 'smlight' }),
+      app('test-beta', {}, { downloads: 50, stars: 1, category: 'energy', author: 'anna', runs_as: 'root' }),
+      app('test-gamma', { compatible: false }, { needs: [{ kind: 'feature', value: 'ambient_light' }, { kind: 'board_newest', value: '1.01' }] }),
+    ];
+    let asked = 0;
+    let online = false;
+    await page.route('**/api/v2/community-apps?*', async (route) => {
+      asked++;
+      await (online ? route.fulfill({ json: { apps } }) : route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'no internet' } } }));
+    });
+    const installs: string[] = [];
+    await page.route('**/api/v2/apps/*/install', async (route) => {
+      installs.push(route.request().url());
+      await route.fulfill({ status: 409, json: { error: { code: 'conflict', message: 'a test' } } });
+    });
+    await open(page, '/apps');
+    expect(asked, 'nothing is loaded before the tab is open').toBe(0);
+    await page.getByRole('tab', { name: /^Community/ }).click();
+    await expect(page.getByText('The list of community apps is on GitHub')).toBeVisible();
+    await checkA11y(page, '/apps (community, offline)');
+    online = true;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    const tiles = page.locator('a[href^="/apps/test-"]');
+    const names = () => tiles.evaluateAll((all) => all.map((a) => a.getAttribute('href')?.replace('/apps/test-', '')));
+    await expect(tiles).toHaveCount(3);
+    expect(await names()).toEqual(['beta', 'alpha', 'gamma']);
+    await expect(page.getByText('Made by the community, installed at your own risk')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'On GitHub' })).toHaveAttribute('href', 'https://github.com/smlight-smhub/smhub-community-apps');
+    await expect(page.getByText('This hub does not have: Light ring', { exact: true })).toBeVisible();
+    await expect(page.getByText('Not for board revisions after 1.01', { exact: true })).toBeVisible();
+    await expect(page.getByText('Runs as root')).toHaveCount(1);
+    await checkA11y(page, '/apps (community)');
+    await page.getByLabel('Sort by').selectOption('stars');
+    expect(await names()).toEqual(['alpha', 'beta', 'gamma']);
+    // the author, with the number of apps: a click shows only theirs
+    await page.getByRole('button', { name: 'someone [2 apps]' }).first().click();
+    expect(await names()).toEqual(['alpha', 'gamma']);
+    await page.getByLabel('Author').selectOption({ label: 'anna [1 app]' });
+    expect(await names()).toEqual(['beta']);
+    await page.getByLabel('Author').selectOption('');
+    await page.getByLabel('Category').selectOption('energy');
+    expect(await names()).toEqual(['beta']);
+    await page.getByRole('button', { name: 'Install' }).click();
+    const ask = page.getByRole('dialog', { name: 'Install Test Beta?' });
+    await expect(ask).toContainText('at your own risk');
+    await expect(ask).toContainText('full rights on the hub all the time');
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    expect(installs).toEqual([]);
+    await page.getByRole('button', { name: 'Install' }).click();
+    await ask.getByRole('button', { name: 'Install' }).click();
+    await expect.poll(() => installs.length).toBe(1);
+    expect(installs[0]).toContain('/apps/test-beta/install');
+  });
+
+  test('an app brings its own translations', async ({ page, request }) => {
+    const installed = (await getJson<Apps>(request, '/apps')).apps.find((a) => a.installed && !a.system);
+    test.skip(!installed, 'this hub has no app');
+    const detail = await getJson<object>(request, `/apps/${installed!.name}`);
+    await page.route(`**/api/v2/apps/${installed!.name}`, (route) =>
+      route.fulfill({
+        json: {
+          ...detail,
+          description: 'An example',
+          descriptions: { de: 'Ein Beispiel' },
+          settings: { mode: 'fast', other: '' },
+          form: [
+            { key: 'mode', type: 'enum', label: 'Mode', description: 'How it runs', options: [{ value: 'fast' }, { value: 'slow', label: 'Slow' }] },
+            { key: 'other', type: 'text', label: 'Not translated' },
+          ],
+          translations: { de: { config: { mode: { label: 'Modus', data_description: 'Wie sie läuft', options: { fast: 'Schnell' } } } } },
+        },
+      }),
+    );
+    await setPrefs(request, { language: 'de' });
+    try {
+      await open(page, `/apps/${installed!.name}?tab=settings`);
+      for (const text of ['Modus', 'Wie sie läuft', 'Schnell', 'Slow', 'Not translated']) await expect(page.getByText(text, { exact: true }).first()).toBeVisible();
+    } finally {
+      await setPrefs(request, { language: 'en' });
+    }
+    await open(page, `/apps/${installed!.name}?tab=settings`);
+    for (const text of ['Mode', 'How it runs', 'fast', 'Slow']) await expect(page.getByText(text, { exact: true }).first()).toBeVisible();
   });
 
   test('first-run setup', async ({ page, request }) => {

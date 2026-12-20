@@ -10,7 +10,7 @@ import { latestOperation, operationById, operationStep, startOperation, useStill
 import { advanced } from '../../state/prefs';
 import { errorText } from '../../state/save';
 import { useLive } from '../../state/store';
-import { Button } from '../../kit/Button';
+import { Button, LinkButton } from '../../kit/Button';
 import { appTitle } from '../../kit/Bits';
 import { Card } from '../../kit/Card';
 import { Dialog } from '../../kit/Dialog';
@@ -22,6 +22,10 @@ import { Dot } from '../../kit/Status';
 import c from '../common.module.css';
 
 const IEEE = /^[0-9A-Fa-f]{16}$/;
+
+/** The app that uses the Z-Wave module, and where its region is set there: the app's own words, it is in English only. */
+const ZWAVE_APP = 'zwavejsui';
+const ZWAVE_REGION = ['Settings', 'Z-Wave', 'Default Radio configuration', 'RF Region'];
 
 /** The kind of firmware a mode is (zigbee, thread, zwave), as the daemon's `RadioMode::protocol`. */
 const kind = (m: RadioMode): 'zigbee' | 'thread' | 'zwave' => (m.startsWith('zigbee') ? 'zigbee' : m.startsWith('zwave') ? 'zwave' : 'thread');
@@ -60,6 +64,11 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
 
   if (!radio) return <Dialog open={false} onClose={onClose} title="" />;
   const zigbee = mode === 'zigbee_coordinator' || mode === 'zigbee_router';
+  const zwave = radio.protocols.includes('zwave');
+  /** Nothing to write to the Z-Wave module: no choice of region, as that is a setting of its app. */
+  const zwaveNone = zwave && !!list && !list.length;
+  // the sentence around the path, which is shown in bold
+  const [beforePath, afterPath] = t('radio.zwaveRegion', { app: appTitle(ZWAVE_APP), path: '\n' }).split('\n');
   const ieeeError = ieee && !IEEE.test(ieee) ? t('radio.ieeeInvalid') : undefined;
   const chosen = list?.find((f) => f.version === version);
   const running = op?.state === 'running';
@@ -86,6 +95,8 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
           <Button variant={running ? 'secondary' : 'primary'} onClick={onClose}>
             {running ? t('radio.hide') : t('common.done')}
           </Button>
+        ) : zwaveNone ? (
+          <Button onClick={onClose}>{t('common.close')}</Button>
         ) : (
           <>
             <Button onClick={onClose}>{t('common.cancel')}</Button>
@@ -122,15 +133,35 @@ function FlashDialog({ radio, onClose }: { radio: Radio | null; onClose: () => v
             </>
           )}
         </div>
+      ) : zwaveNone ? (
+        <div class={c.form}>
+          <Banner tone="info" title={t('radio.zwaveNone')}>
+            {beforePath}
+            <strong dir="ltr">
+              {ZWAVE_REGION.map((step, i) => (
+                <>
+                  {i > 0 && ' → '}
+                  <span style={{ whiteSpace: 'nowrap' }}>{step}</span>
+                </>
+              ))}
+            </strong>
+            {afterPath}
+          </Banner>
+          <div>
+            <LinkButton href={`/apps/${ZWAVE_APP}`}>{appTitle(ZWAVE_APP)}</LinkButton>
+          </div>
+        </div>
       ) : (
         <>
-          <Choice
-            label={t('radio.mode')}
-            variant="cards"
-            value={mode}
-            onValue={setMode}
-            options={radio.modes.map((m) => ({ value: m, label: t(`radio.mode.${m}`), hint: t(`radio.modeHint.${m}`) }))}
-          />
+          {(!zwave || !!list) && (
+            <Choice
+              label={t('radio.mode')}
+              variant="cards"
+              value={mode}
+              onValue={setMode}
+              options={radio.modes.map((m) => ({ value: m, label: t(`radio.mode.${m}`), hint: t(`radio.modeHint.${m}`) }))}
+            />
+          )}
           {listError ? (
             <Banner tone="danger">{listError}</Banner>
           ) : !list ? (

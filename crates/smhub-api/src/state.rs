@@ -137,6 +137,11 @@ pub struct Hub {
     pub wifi_scanned: Mutex<Option<i64>>,
     /// Internet reachability, reused for a minute.
     pub internet: Mutex<Option<(i64, Option<bool>)>>,
+    /// The list of community apps as last read, one reader at a time, and when the installed ones
+    /// were last asked for.
+    pub community: Mutex<Option<crate::community::Kept>>,
+    pub community_read: tokio::sync::Mutex<()>,
+    pub community_checked: Mutex<i64>,
     /// The modem's last answers, reused for twenty seconds.
     pub modem: Mutex<Option<(i64, Value)>>,
     /// API tokens by hash.
@@ -190,6 +195,9 @@ impl Hub {
             features: Mutex::new(None),
             wifi_scanned: Mutex::new(None),
             internet: Mutex::new(None),
+            community: Mutex::new(None),
+            community_read: tokio::sync::Mutex::new(()),
+            community_checked: Mutex::new(0),
             modem: Mutex::new(None),
             tokens: Mutex::new(BTreeMap::new()),
             ssh: tokio::sync::Mutex::new(()),
@@ -234,12 +242,13 @@ impl Hub {
     }
 
     /// Start an operation. Fails with `busy` when one of the same kind and target, another app
-    /// operation or another operation on the same radio runs, or when an OS update or restore
-    /// runs (they exclude everything else).
+    /// operation or another operation on the same radio (or on one that restarts together with
+    /// it) runs, or when an OS update or restore runs (they exclude everything else).
     pub fn start_op(self: &Arc<Self>, kind: &'static str, target: Option<String>) -> Result<OpHandle> {
         if *self.shutdown.borrow() != Shutdown::Running {
             return Err(Error::Busy("the hub's service is stopping".into()));
         }
+        let radios = self.radios_of(target.as_deref());
         let mut ops = lock(&self.operations);
         let exclusive = |k: &str| matches!(k, "os_update" | "backup_restore" | "factory_restore");
         if let Some(r) = ops.iter().find(|o| {
@@ -248,7 +257,7 @@ impl Hub {
                     || exclusive(kind)
                     || (o.kind == kind && o.target == target)
                     || (kind.starts_with("app") && o.kind.starts_with("app"))
-                    || (kind.starts_with("radio_") && o.kind.starts_with("radio_") && o.target == target))
+                    || (kind.starts_with("radio_") && o.kind.starts_with("radio_") && (o.target == target || o.target.as_ref().is_some_and(|t| radios.contains(t)))))
         }) {
             return Err(Error::Busy(format!("{} is still running", r.kind)));
         }
@@ -283,6 +292,12 @@ impl Hub {
         self.op_changed(&op);
         crate::hw::op_started(self, kind);
         Ok(OpHandle { st: Arc::clone(self), id })
+    }
+
+    /// The numbers of the other radios an operation on this radio restarts too.
+    fn radios_of(&self, target: Option<&str>) -> Vec<String> {
+        let slot = target.and_then(|t| t.parse::<u8>().ok()).and_then(|i| self.sys.model().radios.iter().find(|r| r.index == i));
+        slot.map(|s| self.sys.radio_partners(s).iter().map(|r| r.index.to_string()).collect()).unwrap_or_default()
     }
 
     fn op_changed(self: &Arc<Self>, op: &Operation) {

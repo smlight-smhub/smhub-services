@@ -1,8 +1,10 @@
-## v2.2.2-1~dev1
-_released on 20261219, development channel_
+## v2.2.2-1~dev3
+_released on 20261220, development channel_
 
 Everything since 2.0.3, in one version.
 
+* Community apps: the hub reads the public list https://github.com/smlight-smhub/smhub-community-apps when somebody opens Apps → Community, and downloads an app from its author's release on GitHub. It asks for updates only of the community apps it has. SMLIGHT does not make, check or support these apps
+* Community apps: a hub is offered the newest release that fits its model, board, features and versions, and says why when none does. An app that was withdrawn because it does harm is stopped
 * Zigbee2MQTT and other apps: saving an app's settings keeps the owner of its settings file. In 2.0.3 a save could leave Zigbee2MQTT's file unreadable for it, so it did not start again; such a file is repaired when the service starts
 * After an update the hub could treat its apps as not installed, and an app's secure (https) page could stop working, until the next restart. Fixed. Installing this version also puts a hub right that is in this state
 * Live app and network details: the rate of each network connection, and memory and CPU by app, read only while this setting is on; it is off at first
@@ -14,7 +16,11 @@ Everything since 2.0.3, in one version.
 * Apps: an update that needs a newer hub version is not tried, and the answer says which version it needs; an install or update that changed nothing is reported as failed
 * Apps: only an app that asks for it (Zigbee2MQTT, Node-RED) can be reset; an app installed over SSH gets its settings and https port without a restart
 * App settings: length limits are checked, and an optional number can be cleared
+* Z-Wave JS UI: a region chosen on the hub's page now takes effect. Before, the app ignored it; please look at the choice once
+* Mobile (4G): opening the page no longer disturbs a running mobile connection
 * Radios: a radio that stopped answering can be restarted through its reset line, and its app is started again
+* Radios: Silicon Labs radios (EFR32) can be flashed on OS 1.0.3 too; every 2.x before this one could not
+* Radios: on SMHUB Nano MR4 with board revision 0.97 both radios work again after one of them was flashed
 * Radios: a flash that hangs ends by itself, and one that was interrupted is cleaned up; after firmware of another kind the app that used the radio stays stopped
 * Radios: flashing or restarting a radio no longer stops the SSH server when somebody's own program has the radio's port open
 * Backups: a restore writes only into the home folder, the apps' data folders and the saved extra folders, and reports what it left untouched

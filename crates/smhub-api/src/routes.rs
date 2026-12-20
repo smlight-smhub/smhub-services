@@ -11,14 +11,14 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use smhub_model::Error;
-use smhub_model::hardware::RadioMode;
+use smhub_model::hardware::{RadioMode, RadioSlot};
 use smhub_model::time::now_unix;
 use smhub_store::{bool_str, parse_bool};
 
 use crate::apps;
 use crate::error::ApiResult;
 use crate::resources;
-use crate::state::{AppState, Operation, lock};
+use crate::state::{AppState, OpHandle, Operation, lock};
 
 fn op_response(op: Option<Operation>) -> Response {
     (StatusCode::ACCEPTED, Json(json!(op))).into_response()
@@ -190,11 +190,16 @@ fn run_opkg(hub: &AppState, kind: &'static str, target: Option<String>, args: Ve
             _ => Vec::new(),
         };
         let mut r = h2.sys.opkg(&refs, Duration::from_secs(1800)).await;
+        let community = match (&r, kind) {
+            (Ok(()), "apps_refresh") => crate::community::check(&h2).await,
+            (Ok(()), "apps_upgrade") => crate::community::upgrade_all(&h2).await,
+            _ => Ok(()),
+        };
         if let Err(e) = &r {
             let tail = h2.sys.opkg_log_tail(4);
             r = Err(Error::internal(format!("{}\n{tail}", e.message())));
         } else {
-            r = apps::check_changed(&h2.sys.installed_packages(), &expected);
+            r = community.and_then(|()| apps::check_changed(&h2.sys.installed_packages(), &expected));
         }
         apps::after_change(&h2, target.as_deref()).await;
         op.finish(&r);
@@ -207,6 +212,41 @@ fn op_id_snapshot(hub: &AppState, kind: &str) -> Option<Operation> {
     hub.operations().into_iter().rev().find(|o| o.kind == kind && o.state == "running")
 }
 
+/// Install or update an app of the community list.
+fn run_community(hub: &AppState, kind: &'static str, app: smhub_sys::community::CommunityApp) -> ApiResult<Response> {
+    let name = app.name.clone();
+    let op = hub.start_op(kind, Some(name.clone()))?;
+    let h2 = Arc::clone(hub);
+    tokio::spawn(async move {
+        op.progress(None, Some("installing"));
+        let r = crate::community::install(&h2, app).await;
+        apps::after_change(&h2, Some(&name)).await;
+        op.finish(&r);
+    });
+    Ok(op_response(op_id_snapshot(hub, kind)))
+}
+
+#[derive(serde::Deserialize)]
+pub struct Language {
+    #[serde(default)]
+    lang: String,
+}
+
+pub async fn community_apps(State(hub): State<AppState>, Query(q): Query<Language>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::community::list(&hub, &q.lang).await?))
+}
+
+/// The icon of an app that is not installed. Its name changes with its content.
+pub async fn community_icon(State(hub): State<AppState>, Path(file): Path<String>) -> ApiResult<Response> {
+    let icon = format!("icons/{file}");
+    let ct = smhub_sys::community::icon_type(&icon).ok_or_else(|| Error::not_found("icon"))?;
+    let data = hub.sys.community_icon(&icon).await?;
+    Ok(([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "max-age=31536000, immutable"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), ICON_POLICY], data).into_response())
+}
+
+/// An icon may come from anybody: opened by itself it runs nothing and loads nothing.
+const ICON_POLICY: (axum::http::HeaderName, &str) = (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'");
+
 pub async fn apps_refresh(State(hub): State<AppState>) -> ApiResult<Response> {
     run_opkg(&hub, "apps_refresh", None, vec!["update".into()])
 }
@@ -218,6 +258,10 @@ pub async fn apps_upgrade(State(hub): State<AppState>) -> ApiResult<Response> {
 pub async fn app_action(State(hub): State<AppState>, Path((name, action)): Path<(String, String)>) -> ApiResult<Response> {
     smhub_sys::packages::check_package(&name)?;
     let system = apps::SYSTEM_PACKAGES.contains(&name.as_str());
+    if matches!(action.as_str(), "install" | "upgrade") && hub.sys.package(&name).is_none_or(|p| p.feed == smhub_sys::community::FEED) {
+        let app = crate::community::find(&hub, &name).await?;
+        return run_community(&hub, if action == "install" { "app_install" } else { "app_upgrade" }, app);
+    }
     if matches!(action.as_str(), "install" | "upgrade") {
         if let Some(v) = apps::needs_os(&hub, &name) {
             return Err(Error::Conflict(format!("{name} needs hub version {v} or newer")).into());
@@ -631,11 +675,11 @@ pub struct ModeQuery {
     mode: String,
 }
 
-fn slot_of(hub: &AppState, index: u8) -> ApiResult<smhub_model::hardware::RadioSlot> {
+fn slot_of(hub: &AppState, index: u8) -> ApiResult<RadioSlot> {
     Ok(hub.sys.model().radios.iter().find(|r| r.index == index).cloned().ok_or_else(|| Error::not_found("radio"))?)
 }
 
-fn mode_for(slot: &smhub_model::hardware::RadioSlot, m: &str) -> ApiResult<RadioMode> {
+fn mode_for(slot: &RadioSlot, m: &str) -> ApiResult<RadioMode> {
     let mode = RadioMode::parse(m).ok_or_else(|| Error::invalid("mode", "unknown radio mode"))?;
     if !smhub_model::hardware::ModelInfo::modes_for(slot).contains(&mode) {
         return Err(Error::invalid("mode", "this radio cannot run that mode").into());
@@ -678,6 +722,7 @@ pub async fn radio_flash(State(hub): State<AppState>, Path(index): Path<u8>, Jso
     let page = hub.store.run(|db| db.page_settings("radios")).await?;
     let before = resources::saved_mode(&page, index);
     let op = hub.start_op("radio_flash", Some(index.to_string()))?;
+    let partners = hub.sys.radio_partners(&slot);
     let h2 = Arc::clone(&hub);
     let ieee = b.ieee.filter(|i| !i.is_empty());
     tokio::spawn(async move {
@@ -699,12 +744,21 @@ pub async fn radio_flash(State(hub): State<AppState>, Path(index): Path<u8>, Jso
                 let _ = h2.sys.service_action(svc, "stop").await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
+            let others = pause_radio_apps(&h2, &op, &partners, holder.as_deref()).await;
             op.progress(Some(0.0), Some("preparing"));
             // the helper has ended when this returns, also on a time limit or at shutdown
             r = h2
                 .sys
                 .radio_flash(&slot, &file, ieee.as_deref(), |p, s| op.progress(p, s.as_deref()), h2.stop_signal())
                 .await;
+            if !partners.is_empty() {
+                // the flash took the other radio on this reset line into its bootloader too, where
+                // it would stay: let the new firmware finish its first start, then restart both
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if let Err(e) = h2.sys.radio_reset(&slot).await {
+                    tracing::warn!("radio {index}: restarting the radios after the flash: {e}");
+                }
+            }
             if let Some(svc) = &holder {
                 if !RadioMode::holder_starts_again(before, mode, r.is_ok()) {
                     // the app cannot use the radio with this firmware: it stays stopped, also at
@@ -724,6 +778,7 @@ pub async fn radio_flash(State(hub): State<AppState>, Path(index): Path<u8>, Jso
                     h2.sys.radio_service_settled(index);
                 }
             }
+            let _ = resume_radio_apps(&h2, &others).await;
             if r.is_ok() {
                 let i = index - 1;
                 let vals = vec![
@@ -777,36 +832,63 @@ async fn radio_user(hub: &AppState, port: &str) -> Option<String> {
     })
 }
 
-/// Restart a radio's chip. The app that uses it is stopped first and started again, also by the
-/// next start of the daemon if the daemon ends in between.
+/// Stop the apps that use these radios and note each one, so that the next start of the daemon
+/// starts it again if the daemon ends in between. `stopped` is an app that is stopped already.
+async fn pause_radio_apps(hub: &AppState, op: &OpHandle, radios: &[RadioSlot], stopped: Option<&str>) -> Vec<(u8, String)> {
+    let mut out: Vec<(u8, String)> = Vec::new();
+    for radio in radios {
+        let Some(svc) = radio_user(hub, &radio.port).await else { continue };
+        if stopped == Some(svc.as_str()) || out.iter().any(|(_, s)| *s == svc) {
+            continue;
+        }
+        if let Err(e) = hub.sys.radio_service_stopped(radio.index, &svc) {
+            tracing::warn!("radio {}: cannot note that {svc} is stopped: {e}", radio.index);
+        }
+        op.progress(None, Some("stopping"));
+        let _ = hub.sys.service_action(&svc, "stop").await;
+        out.push((radio.index, svc));
+    }
+    out
+}
+
+/// Start the apps again that [`pause_radio_apps`] stopped. While the daemon stops, its next start
+/// does it.
+async fn resume_radio_apps(hub: &AppState, apps: &[(u8, String)]) -> Result<(), Error> {
+    let mut result = Ok(());
+    for (index, svc) in apps {
+        if hub.stopping_now() {
+            tracing::warn!("radio {index}: the daemon is stopping; {svc} starts again at its next start");
+            continue;
+        }
+        let started = hub.sys.service_action(svc, "start").await;
+        hub.sys.radio_service_settled(*index);
+        if let Err(e) = started {
+            tracing::warn!("radio {index}: starting {svc} again: {e}");
+            result = result.and(Err(e));
+        }
+    }
+    result
+}
+
+/// Restart a radio's chip, and with it the one on the same reset line, if the board has such. The
+/// apps that use them are stopped first and started again, also by the next start of the daemon if
+/// the daemon ends in between.
 pub async fn radio_reset(State(hub): State<AppState>, Path(index): Path<u8>) -> ApiResult<Response> {
     let slot = slot_of(&hub, index)?;
     let op = hub.start_op("radio_reset", Some(index.to_string()))?;
+    let mut radios = vec![slot.clone()];
+    radios.extend(hub.sys.radio_partners(&slot));
     let h2 = Arc::clone(&hub);
     tokio::spawn(async move {
-        let holder = radio_user(&h2, &slot.port).await;
-        if let Some(svc) = &holder {
-            if let Err(e) = h2.sys.radio_service_stopped(index, svc) {
-                tracing::warn!("radio {index}: cannot note that {svc} is stopped: {e}");
-            }
-            op.progress(None, Some("stopping"));
-            let _ = h2.sys.service_action(svc, "stop").await;
+        let apps = pause_radio_apps(&h2, &op, &radios, None).await;
+        if !apps.is_empty() {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         op.progress(None, Some("resetting"));
         let mut r = h2.sys.radio_reset(&slot).await;
-        if let Some(svc) = &holder {
-            if h2.stopping_now() {
-                tracing::warn!("radio {index}: the daemon is stopping; {svc} starts again at its next start");
-            } else {
-                op.progress(None, Some("starting"));
-                let started = h2.sys.service_action(svc, "start").await;
-                h2.sys.radio_service_settled(index);
-                if let Err(e) = started {
-                    tracing::warn!("radio {index}: starting {svc} again: {e}");
-                    r = r.and(Err(e));
-                }
-            }
+        if !apps.is_empty() {
+            op.progress(None, Some("starting"));
+            r = r.and(resume_radio_apps(&h2, &apps).await);
         }
         match &r {
             Ok(()) => tracing::info!("radio {index} restarted"),
@@ -1463,4 +1545,127 @@ where
     let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(4);
     tokio::spawn(f(tx));
     futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A hub of this model and board revision whose two radios are each used by a running app,
+    /// with stand-ins for the commands; every call of one is a line in `calls`.
+    fn hub(tag: &str, model: &str, rev: &str) -> Result<(std::path::PathBuf, AppState), Error> {
+        let root = std::env::temp_dir().join(format!("smhub-routes-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let eeprom = root.join("sys/bus/i2c/devices/1-0050");
+        for d in ["bin", "etc/init.d", "run/openrc/started", "opt/smhub-services/flasher"] {
+            std::fs::create_dir_all(root.join(d))?;
+        }
+        std::fs::create_dir_all(&eeprom)?;
+        let mut e = vec![0u8; 46];
+        e[0] = 1;
+        e[1..=model.len()].copy_from_slice(model.as_bytes());
+        e[32..32 + rev.len()].copy_from_slice(rev.as_bytes());
+        std::fs::write(eeprom.join("eeprom"), e)?;
+        std::fs::write(root.join("opt/smhub-services/flasher/radio-flash.py"), "")?;
+        for (app, pid, port) in [("zigbee2mqtt", 121, "ttyS1"), ("otbr", 122, "ttyS2")] {
+            std::fs::write(root.join("etc/init.d").join(app), "")?;
+            std::fs::write(root.join("run/openrc/started").join(app), "")?;
+            std::fs::create_dir_all(root.join("run/openrc/daemons").join(app))?;
+            std::fs::write(root.join("run/openrc/daemons").join(app).join("001"), format!("pidfile=/run/{app}.pid\n"))?;
+            std::fs::write(root.join(format!("run/{app}.pid")), pid.to_string())?;
+            let fd = root.join(format!("proc/{pid}/fd"));
+            std::fs::create_dir_all(&fd)?;
+            std::fs::write(root.join(format!("proc/{pid}/stat")), format!("{pid} ({app}) S 1 1"))?;
+            std::os::unix::fs::symlink(format!("/dev/{port}"), fd.join("3"))?;
+        }
+        let r = root.display();
+        let bin = root.join("bin");
+        for (name, body) in [
+            ("rc-service", ""),
+            ("gpioset", ""),
+            ("gpioget", "echo 1"),
+            ("python3", "echo '{\"step\":\"done\"}'"),
+            ("curl", "case \"$*\" in *\" -o \"*) : ;; *) echo '[{\"rev\":\"7\",\"type\":\"0\",\"link\":\"https://example.com/7.hex\"}]' ;; esac"),
+        ] {
+            let note = if name == "curl" { String::new() } else { format!("echo \"{name} $*\" | cut -c1-45 >> {r}/calls\n") };
+            crate::testing::script(&bin.join(name), &format!("#!/bin/sh\n{note}{body}\n"))?;
+        }
+        let up = smhub_store::Upgrade { zigbee_adapter: "zstack", rtos_key: "" };
+        let store = smhub_store::Store::open(&root.join("backend.db"), &root.join("smhubd.db"), &up)?;
+        let sys = Arc::new(smhub_sys::Sys::new(&root, Some(bin.as_path())));
+        let hub = crate::state::Hub::new(sys, store, crate::state::Config { version: "test".into(), upload_dir: root.join("up") });
+        Ok((root, hub))
+    }
+
+    /// The calls once the operation has ended, at most 30 seconds later.
+    async fn calls(root: &std::path::Path, hub: &AppState, kind: &str) -> Vec<String> {
+        for _ in 0..1500 {
+            if !hub.running_op(kind) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let text = std::fs::read_to_string(root.join("calls")).unwrap_or_default();
+        text.lines().map(|l| if l.starts_with("python3") { "flash".to_owned() } else { l.to_owned() }).collect()
+    }
+
+    /// On the Nano MR4 of revision 0.97 a flash of one radio takes the other into its bootloader:
+    /// the other one's app stops too, both radios restart afterwards, and both apps run again.
+    #[tokio::test]
+    async fn a_flash_restarts_the_radio_on_the_same_reset_line() -> Result<(), Error> {
+        let (root, hub) = hub("shared", "nanomr4", "0.97")?;
+        let body = FlashBody { mode: "zigbee_coordinator".into(), version: "7".into(), ieee: None };
+        assert!(radio_flash(State(Arc::clone(&hub)), Path(1), Json(body)).await.is_ok());
+        assert!(hub.start_op("radio_flash", Some("2".into())).is_err(), "it would cut the running flash off");
+        assert!(hub.start_op("radio_reset", Some("2".into())).is_err());
+        assert_eq!(
+            calls(&root, &hub, "radio_flash").await,
+            [
+                "rc-service zigbee2mqtt stop",
+                "rc-service otbr stop",
+                "flash",
+                "gpioset -t 0 -c gpiochip2 12=1 11=0",
+                "gpioset -t 0 -c gpiochip2 11=1",
+                "rc-service zigbee2mqtt start",
+                "rc-service otbr start",
+            ]
+        );
+        assert!(hub.sys.radio_leftovers().is_empty(), "no app is left to start");
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// Every other board has a reset line for each radio: the other radio and its app are left alone.
+    #[tokio::test]
+    async fn a_flash_leaves_a_radio_with_its_own_reset_line_alone() -> Result<(), Error> {
+        let (root, hub) = hub("own", "nanomr4", "1.03")?;
+        let body = FlashBody { mode: "zigbee_coordinator".into(), version: "7".into(), ieee: None };
+        assert!(radio_flash(State(Arc::clone(&hub)), Path(1), Json(body)).await.is_ok());
+        assert!(hub.start_op("radio_reset", Some("2".into())).is_ok());
+        assert_eq!(calls(&root, &hub, "radio_flash").await, ["rc-service zigbee2mqtt stop", "flash", "rc-service zigbee2mqtt start"]);
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// Restarting one radio restarts the other on the same line: both apps stop and start.
+    #[tokio::test]
+    async fn a_restart_stops_the_apps_of_both_radios() -> Result<(), Error> {
+        let (root, hub) = hub("restart", "nanomr4", "0.97")?;
+        assert!(radio_reset(State(Arc::clone(&hub)), Path(2)).await.is_ok());
+        assert_eq!(
+            calls(&root, &hub, "radio_reset").await,
+            [
+                "rc-service otbr stop",
+                "rc-service zigbee2mqtt stop",
+                "gpioset -t 0 -c gpiochip2 12=1 11=0",
+                "gpioset -t 0 -c gpiochip2 11=1",
+                "gpioget --numeric -c gpiochip2 11",
+                "gpioget --numeric -c gpiochip2 12",
+                "rc-service otbr start",
+                "rc-service zigbee2mqtt start",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
 }

@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Serialize;
-use smhub_model::hardware::{Family, RadioMode, RadioSlot, Vendor};
+use smhub_model::hardware::{Family, ModelInfo, RadioMode, RadioSlot, Vendor};
 use smhub_model::{Error, Result};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -119,7 +119,21 @@ pub fn reset_wiring(family: Family, model: &str, hw_rev: Option<&str>, slot: &Ra
     Some(ResetWiring { reset, boot, to_inputs: slot.vendor == Vendor::Silabs })
 }
 
+/// The other radios on this slot's reset line. The Nano MR4 of revision 0.97 has one reset line
+/// and one bootloader line for both of its radios, so whatever flashes or restarts one of them
+/// does the same to the other.
+pub fn reset_partners(model: &ModelInfo, hw_rev: Option<&str>, slot: &RadioSlot) -> Vec<RadioSlot> {
+    let line = |s: &RadioSlot| reset_wiring(model.family, &model.model, hw_rev, s).map(|w| w.reset);
+    let Some(mine) = line(slot) else { return Vec::new() };
+    model.radios.iter().filter(|s| s.index != slot.index && line(s) == Some(mine)).cloned().collect()
+}
+
 impl Sys {
+    /// The other radios that restart together with this one on this board ([`reset_partners`]).
+    pub fn radio_partners(&self, slot: &RadioSlot) -> Vec<RadioSlot> {
+        reset_partners(self.model(), self.eeprom().map(|e| e.hw_rev.as_str()), slot)
+    }
+
     /// Restart a radio's chip with its reset line, keeping the bootloader line high so that the
     /// firmware starts and not the bootloader. Nothing is written to the radio. The caller stops
     /// the app that uses the radio first.
@@ -540,6 +554,22 @@ mod tests {
         assert_eq!(w("nanomr5", None, 1), Some(("gpiochip2", 11, "gpiochip2", 12, true)));
         assert_eq!(w("nanomr5", None, 2), Some(("gpiochip1", 0, "gpiochip3", 11, true)));
         assert_eq!(w("nanomg24", None, 2), None);
+    }
+
+    /// Only the Nano MR4 of revision 0.97 has two radios on one reset line.
+    #[test]
+    fn radios_that_restart_together() {
+        let models = ["essential", "premium", "nanop10", "nanomg24", "nanomr1", "nanomr2", "nanomr3", "nanomr4", "nanomr5", "nanomr6", "nanomr7"];
+        for model in models {
+            let m = smhub_model::hardware::lookup(Some(model));
+            for rev in [None, Some("0.97"), Some("0.98"), Some("1.03")] {
+                for slot in &m.radios {
+                    let with: Vec<u8> = reset_partners(&m, rev, slot).iter().map(|r| r.index).collect();
+                    let want = if model == "nanomr4" && rev == Some("0.97") { vec![3 - slot.index] } else { vec![] };
+                    assert_eq!(with, want, "{model} {rev:?} radio {}", slot.index);
+                }
+            }
+        }
     }
 
     /// Stand-ins for `gpioset` and `gpioget` record the calls: boot high with reset low, reset

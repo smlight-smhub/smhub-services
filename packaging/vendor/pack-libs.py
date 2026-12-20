@@ -25,8 +25,10 @@ for d in seen.values():
     if not names:
         names = {str(f).split("/")[0] for f in (d.files or []) if not str(f).startswith("..") and ".dist-info" not in str(f).split("/")[0]}
     for t in names:
-        for cand in (t, t + ".py"):
-            if os.path.exists(os.path.join(site, cand)): tops.add(cand)
+        # a module is a folder, a .py file or one compiled file (cffi's _cffi_backend)
+        found = [c for c in os.listdir(site) if c in (t, t + ".py") or (c.startswith(t + ".") and c.endswith(".so"))]
+        if not found: sys.exit(f"{t} of {d._path} is not in {site}: the flash helper would miss it")
+        tops.update(found)
 def skip(i):
     if "__pycache__" in i.name or i.name.endswith("/RECORD") or i.name.endswith("/INSTALLER") or i.name.endswith("/REQUESTED"):
         return None

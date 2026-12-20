@@ -102,6 +102,11 @@
   color: var(--accent-text);
 }
 
+.tagInfo {
+  background: var(--info-soft);
+  color: var(--info-text);
+}
+
 .tagWarn {
   background: var(--warn-soft);
   color: var(--warn-text);

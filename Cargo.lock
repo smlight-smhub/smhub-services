@@ -1156,6 +1156,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "sha2",
  "smhub-auth",
  "smhub-model",
  "smhub-store",

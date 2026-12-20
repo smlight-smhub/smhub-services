@@ -894,9 +894,16 @@ const steps = {
     await page.getByRole('button', { name: 'Stop Zigbee2MQTT' }).click();
     await page.getByRole('button', { name: 'Start Zigbee2MQTT' }).waitFor({ timeout: 60000 });
     check('dashboard: stop it again', true);
+    const notice = page.getByText('Anyone on your network can change this hub').first();
+    const closed = (await api.get('/preferences')).open_notice_closed;
+    await api.patch('/preferences', { open_notice_closed: false });
+    await open('/');
     await page.getByRole('button', { name: 'Dismiss' }).first().click();
     await page.waitForTimeout(500);
-    check('dashboard: open-hub notice can be dismissed', !(await page.getByText('Anyone on your network can change this hub').first().isVisible().catch(() => false)));
+    check('dashboard: open-hub notice can be dismissed', !(await notice.isVisible().catch(() => false)));
+    await open('/');
+    check('dashboard: and stays away', !(await notice.isVisible().catch(() => false)));
+    await api.patch('/preferences', { open_notice_closed: closed });
     await page.locator('label').filter({ hasText: /^Simple$/ }).first().click();
     await page.waitForTimeout(1200);
     check('level: back to simple from the sidebar', (await api.get('/preferences')).level === 'simple');

@@ -83,6 +83,7 @@ fn build(us: &UserSettingsRow, own: &std::collections::BTreeMap<String, String>)
         "text_size": get("text_size").unwrap_or_else(|| "normal".into()),
         "density": get("density").unwrap_or_else(|| "comfortable".into()),
         "tone": get("tone").unwrap_or_else(|| "green".into()),
+        "open_notice_closed": get("open_notice_closed").as_deref() == Some("true"),
     })
 }
 
@@ -108,6 +109,7 @@ pub struct Patch {
     text_size: Option<String>,
     density: Option<String>,
     tone: Option<String>,
+    open_notice_closed: Option<bool>,
 }
 
 /// Appearance choices that are stored as given: field, allowed values.
@@ -215,6 +217,9 @@ pub async fn patch(State(hub): State<AppState>, Extension(c): Extension<Caller>,
             if let Some(cu) = p.currency {
                 own.push(("currency".into(), cu));
             }
+            if let Some(closed) = p.open_notice_closed {
+                own.push(("open_notice_closed".into(), closed.to_string()));
+            }
             for (k, v) in look {
                 own.push((k.into(), v));
             }
@@ -224,4 +229,18 @@ pub async fn patch(State(hub): State<AppState>, Extension(c): Extension<Caller>,
         })
         .await?;
     Ok(Json(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_open_hub_notice_shows_until_it_was_closed() {
+        let us = UserSettingsRow::default();
+        let shown = |own: &[(&str, &str)]| build(&us, &own.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())["open_notice_closed"].clone();
+        assert_eq!(shown(&[]), false);
+        assert_eq!(shown(&[("open_notice_closed", "true")]), true);
+        assert_eq!(shown(&[("open_notice_closed", "false")]), false);
+    }
 }

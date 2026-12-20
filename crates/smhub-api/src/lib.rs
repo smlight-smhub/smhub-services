@@ -4,6 +4,7 @@
 pub mod apps;
 pub mod auth;
 pub mod boots;
+pub mod community;
 pub mod error;
 pub mod hw;
 pub mod prefs;
@@ -60,6 +61,8 @@ pub fn router(hub: AppState) -> Router {
         .route("/api/v2/apps/{name}/tailscale/{action}", post(r::app_tailscale_action))
         .route("/api/v2/apps/{name}/thread", get(r::app_thread))
         .route("/api/v2/apps/{name}/{action}", post(r::app_action))
+        .route("/api/v2/community-apps", get(r::community_apps))
+        .route("/api/v2/community-apps/icons/{file}", get(r::community_icon))
         .route("/api/v2/network", get(r::network))
         .route("/api/v2/network/ethernet", get(r::ethernet).patch(r::ethernet_patch))
         .route("/api/v2/wifi", get(r::wifi).patch(r::wifi_patch))

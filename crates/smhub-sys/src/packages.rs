@@ -90,7 +90,7 @@ pub fn compare_versions(a: &str, b: &str) -> i32 {
 }
 
 /// Parse an opkg `Packages` index or the status file into blocks of lower-case fields.
-fn blocks(text: &str) -> Vec<BTreeMap<String, String>> {
+pub(crate) fn blocks(text: &str) -> Vec<BTreeMap<String, String>> {
     let mut out = Vec::new();
     let mut cur: BTreeMap<String, String> = BTreeMap::new();
     let mut last_key: Option<String> = None;
@@ -200,7 +200,8 @@ impl Sys {
     }
 
     /// Every package of every feed list, newest version per name, with the installed version.
-    /// Installed packages that no feed offers are included with their installed version.
+    /// Installed community apps (D65) are included, with the version the list last named, also
+    /// those installed from a file.
     pub fn packages(&self) -> Vec<Package> {
         let installed = self.installed_packages();
         let mut by_name: BTreeMap<String, Package> = BTreeMap::new();
@@ -245,6 +246,19 @@ impl Sys {
                     _ => {
                         by_name.insert(name.clone(), pkg);
                     }
+                }
+            }
+        }
+        for (name, k) in self.community_known() {
+            if let Some(p) = installed.get(&name).filter(|_| !by_name.contains_key(&name)).and_then(|v| k.app.package(k.release, Some(v))) {
+                by_name.insert(name, p);
+            }
+        }
+        // one that its author installed from a file, before it is in the list
+        for (name, version) in &installed {
+            if !by_name.contains_key(name) {
+                if let Some(p) = self.community_by_hand(name, version) {
+                    by_name.insert(name.clone(), p);
                 }
             }
         }

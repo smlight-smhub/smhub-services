@@ -1,5 +1,6 @@
-// The app store: installed, available and community apps, with search,
+// The app store: installed, available and community apps (Community.tsx), with search,
 // install, upgrade, "check for updates" and "upgrade all".
+import type { ComponentChildren } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { Link } from 'wouter-preact';
 import { ArrowUpFromLine, Download, ExternalLink, PackageSearch, RefreshCw, Search } from 'lucide-preact';
@@ -7,6 +8,7 @@ import { api } from '../../api/client';
 import type { AppSummary } from '../../api/types';
 import { t } from '../../text/i18n';
 import { compare, relative } from '../../text/format';
+import { descriptionOf } from '../../text/package';
 import { appWebUrl } from '../../state/apps';
 import { confirm } from '../../state/confirm';
 import { latestOperation, startOperation } from '../../state/operations';
@@ -21,15 +23,11 @@ import { TextField } from '../../kit/Field';
 import { Page } from '../../kit/Page';
 import { ServiceStatus } from '../../kit/Status';
 import { Tabs, TabPanel } from '../../kit/Tabs';
+import { CommunityTab, CommunityTag, Needs } from './Community';
 import c from '../common.module.css';
 import s from './Apps.module.css';
 
 type Section = 'installed' | 'available' | 'community';
-
-function sectionOf(a: AppSummary): Section {
-  if (a.installed) return 'installed';
-  return a.section === 'community' ? 'community' : 'available';
-}
 
 export function install(name: string) {
   return startOperation(() => api.post('/apps/{name}/{action}', { path: { name, action: 'install' } }));
@@ -46,7 +44,7 @@ export async function upgrade(name: string) {
   return op;
 }
 
-function AppTile({ a }: { a: AppSummary }) {
+export function AppTile({ a, onInstall, extra }: { a: AppSummary; onInstall?: () => void; extra?: ComponentChildren }) {
   const op = latestOperation(['app_install', 'app_upgrade', 'app_remove'], a.name);
   const busy = op?.state === 'running';
   const title = appTitle(a.name);
@@ -56,10 +54,13 @@ function AppTile({ a }: { a: AppSummary }) {
       <Link href={`/apps/${a.name}`} class={s.tileLink}>
         <AppIcon name={a.name} src={a.icon} size={48} />
         <span class={s.tileText}>
-          <span class={s.tileName}>{title}</span>
-          <span class={s.tileDesc}>{a.description || t('apps.noDescription')}</span>
+          <span class={s.tileName}>
+            {title} {a.section === 'community' && !extra && <CommunityTag />}
+          </span>
+          <span class={s.tileDesc}>{descriptionOf(a) || t('apps.noDescription')}</span>
         </span>
       </Link>
+      {extra}
       <div class={s.tileFoot}>
         {busy ? (
           <div class={s.tileProgress}>
@@ -70,16 +71,17 @@ function AppTile({ a }: { a: AppSummary }) {
             <span class={s.tileMeta}>
               {a.installed && a.is_service ? <ServiceStatus state={a.state} size="sm" /> : <span class="num">{a.installed_version ?? a.latest_version}</span>}
               {a.update_available && <span class={`${c.tag} ${c.tagAccent}`}>{t('apps.updateTag', { version: a.latest_version })}</span>}
-              {a.installed && a.section === 'community' && <span class={c.tag}>{t('apps.community')}</span>}
             </span>
             <span class={s.tileActions}>
               {!a.installed &&
                 (a.compatible ? (
-                  <Button size="sm" variant="primary" icon={Download} onClick={() => void install(a.name)}>
+                  <Button size="sm" variant="primary" icon={Download} onClick={onInstall ?? (() => void install(a.name))}>
                     {t('apps.install')}
                   </Button>
                 ) : (
-                  <span class={c.note}>{t('apps.needsOs', { version: a.required_os ?? '' })}</span>
+                  <span class={c.note}>
+                    <Needs app={a} />
+                  </span>
                 ))}
               {a.installed &&
                 a.update_available &&
@@ -88,7 +90,9 @@ function AppTile({ a }: { a: AppSummary }) {
                     {t('apps.upgrade')}
                   </Button>
                 ) : (
-                  <span class={c.note}>{t('apps.needsOs', { version: a.required_os ?? '' })}</span>
+                  <span class={c.note}>
+                    <Needs app={a} />
+                  </span>
                 ))}
               {url && (
                 <LinkButton size="sm" href={url} external={!a.sidebar} icon={ExternalLink}>
@@ -114,20 +118,20 @@ export default function Store() {
   const upgrading = latestOperation(['apps_upgrade'])?.state === 'running';
 
   const groups = useMemo(() => {
-    const g: Record<Section, AppSummary[]> = { installed: [], available: [], community: [] };
+    const g: Record<Exclude<Section, 'community'>, AppSummary[]> = { installed: [], available: [] };
     const needle = q.trim().toLocaleLowerCase();
     for (const a of data?.apps ?? []) {
       if (a.section === 'advanced' && !adv && !a.installed) continue;
       if (a.system && !adv && !a.update_available) continue;
-      if (needle && !`${a.name} ${a.description ?? ''}`.toLocaleLowerCase().includes(needle)) continue;
-      g[sectionOf(a)].push(a);
+      if (needle && !`${a.name} ${a.description ?? ''} ${descriptionOf(a) ?? ''}`.toLocaleLowerCase().includes(needle)) continue;
+      g[a.installed ? 'installed' : 'available'].push(a);
     }
-    for (const k of Object.keys(g) as Section[]) g[k].sort((x, y) => compare(x.name, y.name));
+    for (const k of ['installed', 'available'] as const) g[k].sort((x, y) => compare(x.name, y.name));
     return g;
   }, [data, q, adv]);
 
   const current: Section = tab ?? (data && !data.apps.some((a) => a.installed && !a.system) ? 'available' : 'installed');
-  const list = groups[current];
+  const list = current === 'community' ? [] : groups[current];
   const updateCount = data?.updates ?? 0;
 
   const upgradeAll = async () => {
@@ -173,21 +177,20 @@ export default function Store() {
           tabs={[
             { id: 'installed', label: t('apps.installed'), badge: <span class={c.tag}>{groups.installed.length}</span> },
             { id: 'available', label: t('apps.available'), badge: <span class={c.tag}>{groups.available.length}</span> },
-            { id: 'community', label: t('apps.community'), badge: <span class={c.tag}>{groups.community.length}</span> },
+            { id: 'community', label: t('apps.community') },
           ]}
         />
         <TabPanel id="store" tab={current}>
-          {!data ? (
+          {current === 'community' ? (
+            <CommunityTab q={q} />
+          ) : !data ? (
             <Skeleton lines={6} />
           ) : list.length ? (
-            <>
-              {current === 'community' && <Banner tone="warn">{t('apps.communityNote')}</Banner>}
-              <ul class={s.tiles}>
-                {list.map((a) => (
-                  <AppTile key={a.name} a={a} />
-                ))}
-              </ul>
-            </>
+            <ul class={s.tiles}>
+              {list.map((a) => (
+                <AppTile key={a.name} a={a} />
+              ))}
+            </ul>
           ) : (
             <EmptyState icon={PackageSearch} title={q ? t('apps.noMatch') : current === 'installed' ? t('apps.noneInstalled') : t('apps.noneAvailable')}>
               {q ? t('apps.noMatchText') : current === 'installed' ? t('apps.noneInstalledText') : t('apps.noneAvailableText')}

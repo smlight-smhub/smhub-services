@@ -899,6 +899,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/community-apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every app of the community list, read from GitHub
+         * @description The list is read when this is asked for, and kept for ten minutes. Without internet the answer is 503. GET /apps has only the community apps that are installed.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description The language of the descriptions, for example de; English where there is none */
+                    lang?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Apps */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            apps: components["schemas"]["AppSummary"][];
+                        };
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/community-apps/icons/{file}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The icon of an app of the community list */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    file: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The icon */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/*": string;
+                    };
+                };
+                default: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps/refresh": {
         parameters: {
             query?: never;
@@ -908,7 +992,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Download the package lists again (opkg update) */
+        /** Download the package lists again (opkg update), and ask GitHub about the installed community apps */
         post: {
             parameters: {
                 query?: never;
@@ -4780,6 +4864,8 @@ export interface components {
              * @enum {string}
              */
             tone: "green" | "teal" | "blue" | "violet" | "pink";
+            /** @description The notice that anyone on the network can change this hub was closed; it is not shown again, in any browser */
+            open_notice_closed: boolean;
         };
         PreferencesPatch: {
             language?: string;
@@ -4803,6 +4889,7 @@ export interface components {
             density?: "comfortable" | "compact";
             /** @enum {string} */
             tone?: "green" | "teal" | "blue" | "violet" | "pink";
+            open_notice_closed?: boolean;
         };
         Metrics: {
             cpu_percent: number;
@@ -4926,6 +5013,41 @@ export interface components {
             compatible: boolean;
             /** @description Part of the hub itself; cannot be removed from the UI */
             system: boolean;
+            community?: components["schemas"]["CommunityInfo"];
+            /** @description The description in other languages by language code */
+            descriptions?: {
+                [key: string]: string;
+            };
+        };
+        /** @description Only for apps of the community list, in GET /community-apps and GET /apps/{name} */
+        CommunityInfo: {
+            author: string;
+            license: string;
+            /** @description https://github.com/<account>/<repository> */
+            repository: string;
+            /** @description radio, automation, energy, network, media or tools; a later list may have others */
+            category: string | null;
+            stars: number;
+            forks: number;
+            /** @description Downloads of the app's packages on GitHub */
+            downloads: number;
+            /** @description When its newest release was made */
+            updated: string | null;
+            /** @description The user its service runs as, for example smlight or root; null without a service or when it is not known */
+            runs_as?: string | null;
+            /** @description URL of its icon in the list */
+            icon: string | null;
+            /** @description What this hub lacks for the app; then compatible is false and an install answers 409 */
+            needs: {
+                /** @description os, hub, board: at least this version; os_newest, hub_newest, board_newest: at most; model: one of these; not_model; feature; other */
+                kind: string;
+                value: string;
+            }[];
+            /** @description The app was taken off the list for a reason that its users must know. A harmful one was stopped. */
+            withdrawn?: {
+                reason: string;
+                harmful: boolean;
+            } | null;
         };
         AppWeb: {
             port: number;
@@ -4937,6 +5059,12 @@ export interface components {
             secrets_set: string[];
             /** @description The settings form, from the package's schema.json, in order */
             form: components["schemas"]["FormField"][];
+            /** @description The form's texts in other languages by language code, from the package: config.<key> may have label, data_description, placeholder, pattern_message and options (value to name) */
+            translations?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
             data_dirs: string[];
             /** @description null: the app has no watchdog */
             watchdog: boolean | null;

@@ -92,6 +92,12 @@ pub fn start(hub: &AppState, packages: Packages) {
                 crate::apps::after_change(&h, None).await;
                 continue;
             }
+            // the OS has read the feeds' lists, once a day: the time to ask about community apps too
+            if crate::community::due(&h) {
+                if let Err(e) = crate::community::check(&h).await {
+                    tracing::warn!("community apps: {}", e.message());
+                }
+            }
             h.publish("apps").await;
             h.publish("updates").await;
         }

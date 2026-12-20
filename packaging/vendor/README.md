@@ -18,7 +18,11 @@ Made on a hub running 1.1.0-1 with
 
 which walks the dependency metadata from those three packages and archives
 each package's top-level modules and its `dist-info`, without `__pycache__`
-and without `RECORD` files. The build unpacks it to
+and without `RECORD` files. `_cffi_backend.cpython-314-riscv64-linux-gnu.so`
+(cffi 2.0.0) was added later, from SMHUB OS 1.0.2: the script missed modules that
+are one compiled file, and up to OS 1.0.2 the system brought its own copy.
+`check-libs.py` runs in every package build and fails it when a module that a
+package names is not in the archive. The build unpacks it to
 `/opt/smhub-services/flasher/lib`; Python writes its bytecode cache there on the
 first flash.
 

@@ -5,7 +5,8 @@ import { ArrowUpFromLine, ChevronDown, Download, ExternalLink, FileText, Info, P
 import { api } from '../../api/client';
 import type { AppDetail } from '../../api/types';
 import { t } from '../../text/i18n';
-import { bytes } from '../../text/format';
+import { bytes, list } from '../../text/format';
+import { descriptionOf, translateForm } from '../../text/package';
 import { appCommand, appWebUrl, setAppOptions } from '../../state/apps';
 import { confirm } from '../../state/confirm';
 import { useGet } from '../../state/get';
@@ -25,6 +26,7 @@ import { Facts, Page, Rows, Section } from '../../kit/Page';
 import { ServiceStatus } from '../../kit/Status';
 import { Tabs, TabPanel } from '../../kit/Tabs';
 import { TailscalePanel, ThreadPanel } from './Extras';
+import { CommunityBanner, CommunityTag, Needs, WithdrawnBanner, categoryText, installCommunity } from './Community';
 import { install, upgrade } from './Store';
 import c from '../common.module.css';
 import s from './Apps.module.css';
@@ -222,7 +224,7 @@ export default function AppPage() {
             {app.installed && app.is_service && <ServiceStatus state={app.state} />}
             <span class="num">{app.installed ? t('apps.version', { version: app.installed_version ?? '' }) : t('apps.latest', { version: app.latest_version })}</span>
             {app.update_available && <span class={`${c.tag} ${c.tagAccent}`}>{t('apps.updateTag', { version: app.latest_version })}</span>}
-            {app.section === 'community' && <span class={c.tag}>{t('apps.community')}</span>}
+            {app.section === 'community' && <CommunityTag />}
           </span>
         )
       }
@@ -231,7 +233,7 @@ export default function AppPage() {
         !running && (
           <>
             {!app.installed && (
-              <Button variant="primary" icon={Download} onClick={() => void install(name)} disabled={!app.compatible}>
+              <Button variant="primary" icon={Download} onClick={() => void (app.section === 'community' ? installCommunity(app) : install(name))} disabled={!app.compatible}>
                 {t('apps.install')}
               </Button>
             )}
@@ -277,8 +279,9 @@ export default function AppPage() {
         </Section>
       )}
       {op?.state === 'failed' && <Banner tone="danger" title={t('apps.opFailed')}>{op.error ?? ''}</Banner>}
-      {app && !app.compatible && <Banner tone="warn">{t('apps.needsOs', { version: app.required_os ?? '' })}</Banner>}
-      {app?.section === 'community' && <Banner tone="warn">{t('apps.communityNote')}</Banner>}
+      {app && !app.compatible && <Banner tone="warn"><Needs app={app} /></Banner>}
+      {app && <WithdrawnBanner app={app} />}
+      {app?.section === 'community' && <CommunityBanner href={webLink(app.homepage) ?? undefined} root={app.community?.runs_as === 'root'} />}
       {!app ? (
         <Loading lines={6} />
       ) : (
@@ -289,13 +292,22 @@ export default function AppPage() {
               <div class={c.grid}>
                 {app.installed && <Options app={app} />}
                 <Section title={t('apps.about')}>
-                  {app.description && <p>{app.description}</p>}
+                  {app.description && <p>{descriptionOf(app)}</p>}
                   <Facts
                     items={[
                       [t('apps.installedVersion'), app.installed && <span class="num">{app.installed_version}</span>],
                       [t('apps.latestVersion'), <span class="num">{app.latest_version}</span>],
                       [t('apps.size'), app.size ? bytes(app.size) : null],
                       [t('apps.requiresOs'), app.required_os],
+                      [t('apps.author'), app.community?.author],
+                      [t('apps.license'), app.community?.license],
+                      [t('apps.runsAs'), app.community?.runs_as],
+                      [t('apps.category'), categoryText(app.community?.category)],
+                      [
+                        t('apps.counted'),
+                        app.community &&
+                          list([t('apps.stars', { count: app.community.stars }), t('apps.forks', { count: app.community.forks }), t('apps.downloads', { count: app.community.downloads })]),
+                      ],
                       [t('apps.section'), advanced.value && app.section],
                       [t('apps.webPort'), advanced.value && app.web && <span class="num">{String(app.web.port)}</span>],
                       [t('apps.dataDirs'), advanced.value && app.data_dirs.length > 0 && <span class="mono">{app.data_dirs.join(', ')}</span>],
@@ -346,7 +358,7 @@ export default function AppPage() {
             )}
             {tab === 'settings' && (
               <Section>
-                <AppForm form={app.form} values={app.settings} secrets={app.secrets_set} onSave={saveSettings} errors={errors.value} />
+                <AppForm form={translateForm(app.form, app.translations)} values={app.settings} secrets={app.secrets_set} onSave={saveSettings} errors={errors.value} />
               </Section>
             )}
             {tab === 'log' && app.log && (

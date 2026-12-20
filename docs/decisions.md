@@ -404,7 +404,8 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
     whose process holds its port (found through `/proc/<pid>/fd`) is stopped,
     and it is started again afterwards unless the radio now runs another kind
     of firmware (D6). The modem's AT port is opened only for
-    one short exchange.
+    one short exchange. While ModemManager runs a data call, the port
+    carries that call, so the state comes from ModemManager (`mmcli -J`).
   - Peripherals owned by the RTOS core: only through the RTOS.
 - **Why:** these are the stable kernel interfaces the Python libraries already
   wrap (1). One owner per device prevents the corruption that two readers of a
@@ -741,6 +742,58 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   card: an OS 1.0.3 without the sound driver would meet the requirement. The
   requirement is for a version that cannot run on the older OS at all.
 
+### D65. Community apps come from GitHub, not from a feed
+
+- **Decision:**
+  - The list of community apps is the repository
+    `smlight-smhub/smhub-community-apps`. Its own workflow looks up the latest
+    release of every app and publishes a small static site on GitHub Pages:
+    `v1/catalog.json` with every app, `v1/apps/<name>.json` for each, the
+    descriptions in other languages (`v1/i18n/<language>.json`), and the icons.
+    The packages stay in the releases of the apps' own repositories. SMLIGHT's
+    servers hold nothing of it.
+  - The daemon reads the whole list only when `GET /community-apps` is asked for,
+    which the Community tab does when it is opened, and keeps it for ten minutes.
+    The check for updates ("Check for updates", and once a day after the OS's
+    own `opkg update`) asks only for the files of the community apps that are
+    installed. A hub without any asks nothing.
+  - To install or update one, the daemon downloads the package from the author's
+    release, compares its SHA-256 with the list, and hands the file to
+    `opkg install`. From then on it is a package like any other: its rows, HTTPS
+    port, settings form, start, stop and removal are those of every app. Its
+    entry in the list is kept in `config/community-apps.json`; it is recognised
+    by `Section: community` in its control file. A package of our own feeds wins
+    over the same name in the list.
+  - Every release in the list says what it needs: oldest and newest version of
+    the OS and of this software, board revisions, models or all but some models,
+    and features by the names of `GET /system`. The hub takes the newest release
+    that fits it. When none fits, the app is shown with the reason and an
+    install answers 409. A requirement this version does not know counts as not
+    met. What the hub does not know about itself excludes nothing.
+  - An app the list calls withdrawn shows the reason on its page. A harmful one is
+    stopped once and no longer starts with the hub; it is not removed, so nothing
+    the user has in it is lost.
+  - The page warns that community apps are neither made, checked nor supported by
+    SMLIGHT, above the list, on each app's page and before every install. It also
+    points out an app whose service runs as root. (The scripts of every package run
+    as root during an install, so the absence of the mark does not mean that an app is
+    harmless.)
+  - English is the language of the list and of a package's `schema.json`. The list's
+    descriptions in the user's language are one more small file, read only when the
+    list says that there is one. The names of settings and of their options in other
+    languages are in the package, `translations.<language>` of its `schema.json`, and the
+    page chooses; our own packages may have them too. Categories are fixed words that
+    the page translates.
+- **Why not an opkg feed:** opkg has one set of download settings for all its
+  servers, and ours are not meant for others. One feed that does not answer makes
+  `opkg update` fail as a whole, and an OS update then leaves out its packages. opkg also takes the highest version of a name from any
+  feed, so a stranger's package could replace one of ours.
+- **Changes of the list's form:** a hub ignores fields it does not know. A change it
+  would misunderstand gets a folder of its own (`v2/`) beside the old one.
+- **The price:** the hub needs the internet for the list, and an app disappears when
+  its author deletes it. Moving the list to another address needs a new version of
+  this software.
+
 ## Web UI: stack
 
 ### D28. Preact, TypeScript and Vite
@@ -835,7 +888,9 @@ Priorities: 1 stable and mature, 2 RAM, 3 CPU, 4 future-proof, 5 flash.
   A `pattern` (with its `pattern_message`) is checked only by the UI: the
   daemon has no regular-expression engine, and no package uses `pattern`. An
   optional number left empty removes the stored value, so the default
-  applies again. A schema
+  applies again. Z-Wave JS UI's package lists its regions by name, but the app
+  stores a number and ignores a name: the daemon puts the app's numbers into
+  the form. A schema
   field marked `"read-only": true` is the app's own value (Z-Wave JS UI's
   security keys and its `enabled` switch): the form shows it locked with a note
   and never sends it, and the daemon refuses a save that names it (422), as

@@ -313,6 +313,7 @@ A panic inside a handler ends that request only (D44).
 |---|---|
 | Services: status, start, stop, autostart | OpenRC's state files for status; `rc-service` and `rc-update` for actions (D26) |
 | Packages: list, install, remove, upgrade | opkg's own lists and status file for reading; `opkg` for actions (D50) |
+| Community apps | the list and the packages from GitHub with `curl`, then `opkg` (D65) |
 | App descriptions | each package's `schema.json` under `/var/lib/opkg/info/` |
 | App and OS config files | readers and writers for JSON, YAML, flat `key value` and one-value files, driven by the registry in the database |
 | Network | `nmcli` in terse mode; changes followed with `nmcli monitor` while a network page is open (its greeting is no change); WireGuard as a NetworkManager keyfile (D24); the hotspot as NetworkManager's own access-point connection, and whether the hub can run one from `nmcli`, wpa_supplicant's D-Bus capabilities (`dbus-send`) and `dnsmasq` on the path (D61) |
@@ -325,7 +326,7 @@ A panic inside a handler ends that request only (D44).
 | The hub's own hardware | the buzzer's PWM output, the light ring's SPI bus, the LEDs through the libgpiod tools, the buttons through the kernel's key events, infrared through `ir-ctl` and `ir-keytable`; what the second core owns through ESPHome's native API (D54) |
 | ESPHome on the second core | device-tree overlays, the API key patched into its firmware, the Bluetooth proxy mode file |
 | Device identity | the EEPROM driver's file |
-| LTE modem | its AT port, opened exclusively |
+| LTE modem | its AT port, opened for one short exchange; during a data call of ModemManager, `mmcli` instead |
 | App web UIs | stunnel proxy entries, rewritten only when they change |
 | Backups | `tar` with `xz`, streamed in both directions |
 | Files, logs, metrics | the file manager's folders; files under `/var/log`, followed with inotify; `/proc` and `statvfs` |
@@ -358,6 +359,15 @@ or the restart runs. When the daemon itself stops, a running flash has up to 24 
 stopped and the service stays stopped. At the next start the daemon starts every
 service a note names unless it already runs, removes the notes and any leftover
 `radio-*.fw`, and logs it. The serial bridge shows which app holds a port.
+
+**Two radios on one reset line.** The Nano MR4 of board revision 0.97 has one
+reset line and one bootloader line for both radios, so a flash or a restart of one
+does the same to the other, which would then stay in its bootloader. There the
+daemon also stops the app of the other radio, restarts both radios after the flash
+with the bootloader line high, and then starts both apps. While an operation runs on
+one of the two, none starts on the other: it would cut a running flash off.
+`reset_partners` in `smhub-sys` derives this from the reset lines; every other
+board has a line for each radio.
 Whether the bridge really shares a port is read from the kernel's TCP tables,
 not from OpenRC: ser2net runs on, counted as started, when it refuses its file
 (D58).
@@ -404,6 +414,7 @@ in `crates/smhub-api/src/state.rs` (`limits`).
 | Service states | read from OpenRC's files, cached 2 s; the cache is dropped when OpenRC's state folders change |
 | Cached update check | 1 hour; checked 10 minutes after start, then daily; changelogs of the newest 4 releases per channel |
 | Text downloaded with `curl` | 4 MiB |
+| Community apps | 2,000 read from the list, which is kept for 10 minutes; a package at most 20 MiB, downloaded to the disk and removed after the install; an icon at most 32 KiB, 200 of them kept in `/tmp`; an app may need 4 others of the list |
 | Operations kept | the last 20 |
 | Radio flash | 15 minutes in all; 120 s without a line from the helper fails it; either way the helper gets SIGTERM, then SIGKILL after 3 s; at shutdown a running flash has 24 s to finish, then 4 s after its helper is told to stop; no new operation starts while the daemon stops |
 | Sessions | 30 days |
@@ -581,10 +592,11 @@ before it. The package version follows the convention of Debian and opkg, where
   package revision: `2.2.2-1~dev1`, then `2.2.2-1~dev2`, and `2.2.2-1` for
   everybody. It sorts before `2.2.2-1` and after every 2.2.1. It has no tag and
   no GitHub release, and the package builder builds it without releasing it.
-- A version in a dependency ends in `~` when test versions must satisfy it:
-  `smhub-ui` requires `smhub-services (>= 2.2.2~)`, which `2.2.2-1~dev1`
-  meets and 2.2.1 does not. Without the `~`, opkg looks for `2.2.2` or later
-  and refuses the test version. It must be the version the UI is made for: opkg
+- A dependency names the first version that will do, test versions included:
+  `smhub-ui` requires `smhub-services (>= 2.2.2-1~dev3)`, which the later ones
+  and `2.2.2-1` meet and `2.2.2-1~dev2` does not. `(>= 2.2.2~)` would take every
+  test version of 2.2.2; without any `~`, opkg looks for `2.2.2` or later and
+  refuses them all. It must be the version the UI is made for: opkg
   otherwise updates the UI alone on a hub whose OS is too old for the daemon
   (D64).
 - The OS version a package needs stands in two fields, `Depends: smhub-os-base`

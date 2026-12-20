@@ -180,3 +180,57 @@
   gap: var(--s-3);
   flex-wrap: wrap;
 }
+
+.filters {
+  display: grid;
+  gap: var(--s-3);
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  max-inline-size: 840px;
+  margin-block: var(--s-4);
+}
+
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.counts > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.need {
+  display: block;
+}
+
+/* a target of 24 px at least */
+.author {
+  flex-basis: 100%;
+  min-block-size: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.author:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.community {
+  vertical-align: middle;
+}
+
+.root {
+  margin-block-start: var(--s-2);
+}

@@ -323,8 +323,8 @@ pub async fn sync_stunnel(hub: &AppState) -> Result<bool> {
 }
 
 /// Data each listing needs once.
-struct Ctx {
-    packages: Vec<Package>,
+pub(crate) struct Ctx {
+    pub(crate) packages: Vec<Package>,
     rows: BTreeMap<String, AppRow>,
     services: Snapshot,
     https: BTreeMap<String, u32>,
@@ -332,7 +332,7 @@ struct Ctx {
     os_version: Option<String>,
 }
 
-async fn ctx(hub: &AppState) -> Result<Ctx> {
+pub(crate) async fn ctx(hub: &AppState) -> Result<Ctx> {
     let rows = hub.store.run(|db| db.apps()).await?;
     Ok(Ctx {
         packages: hub.sys.packages(),
@@ -390,7 +390,7 @@ pub fn needs_os(hub: &AppState, name: &str) -> Option<String> {
     if fits_os(hub.sys.os_version().as_deref(), &p) { None } else { p.required_os }
 }
 
-fn summary(hub: &AppState, c: &Ctx, p: &Package) -> Value {
+pub(crate) fn summary(hub: &AppState, c: &Ctx, p: &Package) -> Value {
     let schema = if p.version.is_some() { hub.sys.package_schema(&p.package) } else { None };
     let row = c.rows.get(&p.package);
     let is_service = row.map(|r| r.is_service).unwrap_or(false)
@@ -424,7 +424,14 @@ fn summary(hub: &AppState, c: &Ctx, p: &Package) -> Value {
         "required_os": p.required_os,
         "compatible": compatible,
         "system": SYSTEM_PACKAGES.contains(&p.package.as_str()),
+        "descriptions": descriptions(schema.as_ref()),
     })
+}
+
+/// The description in other languages, from the package: `translations.<language>.description`.
+fn descriptions(schema: Option<&Value>) -> Map<String, Value> {
+    let all = schema.and_then(|s| s.get("translations")).and_then(Value::as_object);
+    all.into_iter().flatten().filter_map(|(k, t)| Some((k.clone(), t.get("description").filter(|d| d.is_string())?.clone()))).collect()
 }
 
 /// The `apps` resource.
@@ -482,8 +489,23 @@ fn options_of(v: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The regions Z-Wave JS UI offers, with the numbers it stores for them (Z-Wave JS's `RFRegion`).
+const ZWAVE_REGIONS: [(i64, &str); 10] = [
+    (0, "Europe"),
+    (1, "USA"),
+    (2, "Australia/New Zealand"),
+    (3, "Hong Kong"),
+    (5, "India"),
+    (6, "Israel"),
+    (7, "Russia"),
+    (8, "China"),
+    (32, "Japan"),
+    (33, "Korea"),
+];
+
 /// The settings form from a package's schema, in order, with the serial-port list patched in
-/// for Zigbee2MQTT and OpenThread (old `get_hotpatched_schema`).
+/// for Zigbee2MQTT and OpenThread (old `get_hotpatched_schema`), and the region's numbers for
+/// Z-Wave JS UI.
 pub fn form(name: &str, schema: &Value, model: &str, usb_ports: &[String]) -> Vec<Value> {
     let mut out = Vec::new();
     for (key, v) in schema_config(schema) {
@@ -506,6 +528,10 @@ pub fn form(name: &str, schema: &Value, model: &str, usb_ports: &[String]) -> Ve
                 .filter(|p| seen.insert(p.clone()))
                 .map(|p| json!({ "value": p }))
                 .collect();
+        }
+        // the package lists the regions by name only, but the app reads a number and ignores a name
+        if name == "zwavejsui" && key == "region" && options.iter().all(|o| o["value"].is_string()) {
+            options = ZWAVE_REGIONS.iter().map(|(n, label)| json!({ "value": n, "label": label })).collect();
         }
         let mut f = json!({ "key": key, "type": t });
         let obj = f.as_object_mut().map(std::mem::take).unwrap_or_default();
@@ -682,9 +708,15 @@ pub async fn detail(hub: &AppState, name: &str) -> Result<Value> {
                 homepage: None,
                 feed: String::new(),
             })
-        })
-        .ok_or_else(|| Error::not_found(format!("app {name}")))?;
+        });
+    let (pkg, found) = match pkg {
+        Some(p) => (p, None),
+        None => crate::community::look_up(hub, name).await?.map(|(p, a)| (p, Some(a))).ok_or_else(|| Error::not_found(format!("app {name}")))?,
+    };
     let mut s = summary(hub, &c, &pkg);
+    if pkg.feed == smhub_sys::community::FEED {
+        crate::community::describe(hub, name, found.as_ref(), &mut s).await;
+    }
     let schema = hub.sys.package_schema(name);
     let form = schema.as_ref().map(|sc| form(name, sc, &hub.sys.model().model, &hub.sys.usb_serial_ports())).unwrap_or_default();
     let mut values = Map::new();
@@ -747,6 +779,7 @@ pub async fn detail(hub: &AppState, name: &str) -> Result<Value> {
         o.insert("settings".into(), Value::Object(values));
         o.insert("secrets_set".into(), Value::Array(secrets));
         o.insert("form".into(), Value::Array(form));
+        o.insert("translations".into(), schema.as_ref().and_then(|s| s.get("translations")).filter(|t| t.is_object()).cloned().unwrap_or_else(|| json!({})));
         o.insert("data_dirs".into(), json!(data_dirs));
         o.insert("watchdog".into(), json!(watchdog));
         o.insert("can_reset".into(), Value::Bool(can_reset && pkg.version.is_some()));
@@ -981,7 +1014,7 @@ pub async fn after_change(hub: &AppState, name: Option<&str>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The firmware that needs OS 1.0.3 on an older hub: shown with its reason, not counted as
@@ -1024,13 +1057,55 @@ mod tests {
         assert_eq!(ro("port"), Some(false));
     }
 
+    /// Z-Wave JS UI's region is shown by name and saved as the number the app reads, also where a
+    /// name was saved before, which the app ignores.
+    #[tokio::test]
+    async fn zwave_region_is_saved_as_the_apps_number() -> Result<()> {
+        let schema = json!({
+            "system": { "config_sources": [{ "name": "zwavejsui", "provider": "json", "path": "/opt/zwavejsui/.zwave-js-ui/settings.json" }] },
+            "config": { "region": { "default": "", "type": "enum", "options": ["Europe", "USA", "N/A"], "path": "zwave.rf.region" } }
+        });
+        let (root, hub) = hub_with("zwave-region", &[("zwavejsui", schema)])?;
+        std::fs::create_dir_all(root.join("var/lib/opkg/lists"))?;
+        std::fs::write(root.join("var/lib/opkg/lists/feed"), "Package: zwavejsui\nVersion: 1.0.0-1\n")?;
+        sync(&hub, Some("zwavejsui".into())).await?;
+        let file = root.join("opt/zwavejsui/.zwave-js-ui/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap_or(&root))?;
+        let region = || -> Value {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            serde_json::from_str::<Value>(&text).unwrap_or_default().pointer("/zwave/rf/region").cloned().unwrap_or(Value::Null)
+        };
+        // a name from before: nothing is chosen, as for the app
+        std::fs::write(&file, r#"{"zwave":{"port":"/dev/ttyS3","rf":{"region":"Europe"}}}"#)?;
+        assert_eq!(detail(&hub, "zwavejsui").await?["settings"]["region"], Value::Null);
+        // the app's own number
+        std::fs::write(&file, r#"{"zwave":{"port":"/dev/ttyS3","rf":{"region":2}}}"#)?;
+        let d = detail(&hub, "zwavejsui").await?;
+        assert_eq!(d["settings"]["region"], json!(2));
+        assert_eq!(d["form"][0]["options"][2], json!({ "value": 2, "label": "Australia/New Zealand" }));
+        for n in [1, 0] {
+            save_settings(&hub, "zwavejsui", json!({ "region": n }).as_object().cloned().unwrap_or_default()).await?;
+            assert_eq!(region(), json!(n));
+            assert_eq!(detail(&hub, "zwavejsui").await?["settings"]["region"], json!(n));
+        }
+        for bad in [json!("Europe"), json!(4), json!(255)] {
+            assert!(save_settings(&hub, "zwavejsui", json!({ "region": bad }).as_object().cloned().unwrap_or_default()).await.is_err());
+        }
+        assert_eq!(region(), json!(0));
+        // a package that brings the numbers itself is left as it is
+        let own = json!({ "config": { "region": { "type": "enum", "options": [{ "value": 0, "label": "EU" }] } } });
+        assert_eq!(form("zwavejsui", &own, "essential", &[])[0]["options"], json!([{ "value": 0, "label": "EU" }]));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
     /// A hub under a fresh temp directory with these installed packages (name, schema).
     fn hub_with(tag: &str, pkgs: &[(&str, Value)]) -> Result<(std::path::PathBuf, AppState)> {
         hub_in(tag, pkgs, false)
     }
 
     /// The same; with `stand_ins` the hub looks for OS commands in `<root>/bin` first.
-    fn hub_in(tag: &str, pkgs: &[(&str, Value)], stand_ins: bool) -> Result<(std::path::PathBuf, AppState)> {
+    pub(crate) fn hub_in(tag: &str, pkgs: &[(&str, Value)], stand_ins: bool) -> Result<(std::path::PathBuf, AppState)> {
         let root = std::env::temp_dir().join(format!("smhub-apps-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let info = root.join("var/lib/opkg/info");
@@ -1053,7 +1128,7 @@ mod tests {
     }
 
     /// Write an executable shell script.
-    fn script(path: &std::path::Path, text: &str) -> Result<()> {
+    pub(crate) fn script(path: &std::path::Path, text: &str) -> Result<()> {
         crate::testing::script(path, &format!("#!/bin/sh\n{text}\n"))?;
         Ok(())
     }

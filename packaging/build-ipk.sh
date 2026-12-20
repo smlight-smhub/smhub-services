@@ -70,6 +70,7 @@ if [ "$what" = all ] || [ "$what" = services ]; then
     install -m 0755 "$CARGO_TARGET_DIR/riscv64gc-unknown-linux-musl/release/smhubd" "$data/opt/smhub-services/bin/smhubd"
     install -m 0755 helpers/radio-flash/radio-flash.py "$data/opt/smhub-services/flasher/radio-flash.py"
     tar -xzf packaging/vendor/flasher-lib-py314-riscv64.tgz -C "$data/opt/smhub-services/flasher/lib"
+    python3 packaging/vendor/check-libs.py "$data/opt/smhub-services/flasher/lib"
     find "$data/opt/smhub-services/flasher/lib" -name '*.dist-info' -prune -o -name tests -type d -prune -exec rm -rf {} + 2>/dev/null || true
     chmod -R u+rwX,go+rX,go-w "$data/opt/smhub-services"
     ln -s /opt/smhub-services/bin/smhubd "$data/opt/bin/smhub-services"
