@@ -348,7 +348,7 @@ this version.
 
 | Check | Where | Result |
 |---|---|---|
-| Rust tests, lints, UI types, 30 languages | computer | 267 passed; no warnings |
+| Rust tests, lints, UI types, 30 languages | computer | 268 passed; no warnings |
 | Browser suite in Chromium, desktop and phone | a stand-in hub | 152 passed, 32 skipped; "live details are turned off and on" fails there, as a stand-in has no running programs |
 | The same in WebKit (Safari), desktop and iPhone | a stand-in hub | 152 passed, 32 skipped; the same one fails |
 | A broker as 1.x up to 1.1.0 left it (password wanted, no accounts), then the update | SMHUB Essential, OS 1.0.3.beta1 | before: every client refused; after: an app on the hub connects without a password, a computer on the network does not reach the broker; a second start changes nothing |
@@ -357,8 +357,9 @@ this version.
 | Radio 2 (EFR32MG21) to Zigbee 9.1.2.0 and radio 1 (CC2652P) to ZEROSTACK 1.0.4, through the hub | the hub | both done, in 150 s and 35 s; each radio answers with the new version |
 | Zigbee2MQTT 2.14.2 with that radio and that broker | the hub | started, connected to both |
 | Update from 2.2.2-1~dev5 with the Apps page open, from a package feed; from 2.0.3-1 with `opkg install` | the hub | both fine; settings, 7 apps and the HTTPS entry as before |
-| `api_write_test.py`, `hardware_test.py`, `radio-flash.py --check` | the hub | 134 and 36 checks, 0 failed; ok |
+| `api_write_test.py`, `hardware_test.py`, `radio-flash.py --check` | the hub | 132 and 36 checks, 0 failed; ok |
 | Home, Apps, Updates, Radios, Peripherals, MQTT, SSH, ESPHome and System in a browser at both levels, and the live details | the hub | 38 passed |
+| A setting changed at the daemon's first answer, in the middle of a package update, three times | the hub | the buttons, the LEDs' night times and all other saved settings stay |
 
 Not checked: Firefox, OS 1.0.2 (no such hub was on), a Zigbee network with
 devices on the new radio firmware, and Thread 3.1.2.0 for EFR32MG24.
@@ -1007,8 +1008,8 @@ channel, and what the tests above leave out:
 - **Backups across versions:** a 1.x backup fully restored on 2.0 (2.0's
   restore check reads one), and a 2.0 backup restored on 1.x.
 - **A factory reset** with 2.0 installed, and restoring a factory backup.
-- **Browsers other than Chromium:** Firefox and Safari, on a computer and on
-  a phone.
+- **Browsers other than Chromium:** Firefox, and Safari on a real Mac and iPhone;
+  the browser suite passes in its engine, WebKit, as desktop and as iPhone.
 - **A complete click-through on the release packages.** Its complete pass is
   of a build without the Peripherals section and the Regional settings page.
 - **Other store apps:** Node-RED, Z-Wave JS UI's full cycle, OpenThread and

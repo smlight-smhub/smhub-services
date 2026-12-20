@@ -30,8 +30,8 @@ compatibility contract (D3) beyond the development hub:
 - An update from the oldest supported 1.x version.
 - A backup from 1.x restored on 2.0, and the reverse.
 - An OS update and a factory reset with 2.0 installed.
-- Browsers other than Chromium: Firefox and Safari, on a computer and on a
-  phone.
+- Browsers other than Chromium: Firefox, and Safari on a real Mac and iPhone (the
+  browser suite passes in its engine, WebKit).
 - A period on the development channel with real users.
 
 **Must show:** every target in [vision.md](vision.md#targets) met; every row of

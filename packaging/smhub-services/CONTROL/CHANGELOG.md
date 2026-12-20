@@ -8,6 +8,7 @@ Everything since 2.0.3, in one version.
 * Radios: the list of Zigbee and Thread firmware is complete. The hub reads the current list of the update server, where new versions appear first
 * Radios: support for [ZEROSTACK](https://smlight.tech/software/zerostack), the Zigbee coordinator firmware by SMLIGHT, is added for the radios with a Texas Instruments chip
 * MQTT: 1.x up to 1.1.0 could leave the broker asking for a password without having any account, so nobody could connect. It serves the hub's own apps again. This is checked once, at the first start
+* Buttons, LEDs, sounds and melodies: a setting changed in the first seconds after an update or a restart could reset all the others to their defaults. Fixed
 * Zigbee2MQTT and other apps: a settings file that is a link to another place stays a link, and a line break in a value cannot add a setting
 * SSH: settings in files named by `Include` are read too, and a key with options that sshd does not accept no longer counts as a way in
 * Zigbee2MQTT and other apps: saving an app's settings keeps the owner of its settings file. In 2.0.3 a save could leave Zigbee2MQTT's file unreadable for it, so it did not start again; such a file is repaired when the service starts

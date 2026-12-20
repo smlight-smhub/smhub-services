@@ -264,6 +264,7 @@ async fn run(args: Args) -> Result<(), String> {
     if let Err(e) = smhub_api::routes::load_live_details(&hub).await {
         tracing::warn!("live details setting: {e}");
     }
+    smhub_api::hw::load(&hub).await;
     // a radio flash the last run did not finish: its firmware file and the service it stopped
     let stopped_by_flash = hub.sys.radio_leftovers();
 

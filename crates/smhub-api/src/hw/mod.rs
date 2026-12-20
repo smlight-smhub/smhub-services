@@ -456,8 +456,10 @@ async fn detect(hub: &AppState) {
     st.ir.available = m.ir && sys.ir_present();
 }
 
-/// Load the settings and start whatever the hardware needs. Called once at start.
-pub async fn start(hub: &AppState) {
+/// Load the saved settings. Called before the daemon answers requests: a change made earlier
+/// would be saved together with the defaults of everything else, and the buttons, the LEDs and
+/// the melodies somebody set up would be gone.
+pub async fn load(hub: &AppState) {
     let saved = hub.store.run(|db| Ok((db.hub_setting("hardware")?, db.hub_setting("light_look")?, db.hub_setting("leds_look")?))).await;
     let (settings, light_look, leds_look) = saved.unwrap_or((None, None, None));
     {
@@ -471,6 +473,11 @@ pub async fn start(hub: &AppState) {
             st.leds.blue = Some(b);
         }
     }
+}
+
+/// Start whatever the hardware needs, with the settings `load` read. Called once at start, after
+/// the apps, which can take a while during an update.
+pub async fn start(hub: &AppState) {
     detect(hub).await;
     esp::start(hub).await;
     buzzer::start(hub);

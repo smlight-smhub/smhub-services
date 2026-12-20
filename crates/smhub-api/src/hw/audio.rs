@@ -338,6 +338,25 @@ mod tests {
         Ok(())
     }
 
+    /// The hardware starts after the apps, which takes seconds while a package is being installed.
+    /// A change made before that must keep everything that was saved.
+    #[tokio::test]
+    async fn a_change_before_the_hardware_has_started_keeps_the_rest() -> Result<()> {
+        let (root, hub) = hub("early", "essential", true)?;
+        let saved = r#"{"button":{"long":{"action":"call_url","url":"http://10.0.0.5/x"},"feedback":true},"leds":{"all_off":true},"sounds":{"melodies":[{"name":"a","rtttl":"a:d=4:c"}]}}"#.to_owned();
+        hub.store.run(move |db| db.set_hub_setting("hardware", &saved)).await?;
+        crate::hw::load(&hub).await;
+        patch_settings(&hub, &json!({"audio": {"volume": 41}})).await?;
+        crate::hw::start(&hub).await;
+        let now = hub.store.run(|db| db.hub_setting("hardware")).await?.unwrap_or_default();
+        for v in [serde_json::from_str::<Value>(&now)?, crate::hw::settings_json(&hub)] {
+            assert_eq!((&v["audio"]["volume"], &v["leds"]["all_off"], &v["button"]["feedback"]), (&json!(41), &json!(true), &json!(true)));
+            assert_eq!((&v["button"]["long"]["url"], &v["sounds"]["melodies"][0]["name"]), (&json!("http://10.0.0.5/x"), &json!("a")));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
     /// Packages 2.2.0-1 and 2.2.1-1 saved `mic_gain` with the speaker's settings. The rest of them
     /// must survive the update, and the next change leaves the old value out.
     #[tokio::test]
@@ -345,6 +364,7 @@ mod tests {
         let (root, hub) = hub("saved", "essential", true)?;
         let old = r#"{"sounds":{"events":{"crashed":true},"mute":true},"button":{"short":{"action":"play_sound","preset":"chime","code":null,"url":null,"output":"both"}},"audio":{"volume":35,"mute":true,"mic_gain":24,"events":{"update_done":false,"failed":true,"crashed":false,"backup_done":true,"started":false,"power":false}}}"#;
         hub.store.run(move |db| db.set_hub_setting("hardware", old)).await?;
+        crate::hw::load(&hub).await;
         crate::hw::start(&hub).await;
         let check = |v: &Value, volume: u32| {
             assert_eq!(v["audio"], json!({"volume": volume, "mute": true, "events": {"update_done": false, "failed": true, "crashed": false, "backup_done": true, "started": false, "power": false}}));
